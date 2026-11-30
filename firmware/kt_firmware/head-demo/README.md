@@ -1,42 +1,62 @@
 # head-demo — đầu robot nói chuyện: camera + màn hình + loa
 
-Bản demo cho thầy xem phần **đầu robot** chạy cùng **AI của Thái và Ngọc Anh**:
+## Chế độ Gemini Live chạy trực tiếp trên ESP32-S3
 
-- **Màn hình** (giống `cam-emotion`): camera robot nhìn mặt bạn, AI cảm xúc của Thái đoán bạn
-  đang vui/buồn/giận/ngạc nhiên…, màn robot vẽ khuôn mặt tương ứng.
-- **Loa + mic**: **cứ nói** vào **mic robot** (INMP441 trên đầu, dây nối ở mục 3), không cần bấm
-  phím (nghe tự động, xem mục 4). AI của nhóm nghe, hiểu, trả lời, và **giọng trả lời phát ra loa robot**. Trong lúc đó
-  mặt robot đổi theo: **đang nghe → đang nghĩ → đang nói**. Chưa gắn mic thật thì chạy
-  `chay-demo.bat --laptop-mic` để quay lại nói vào mic laptop như bản cũ.
+Nạp bằng USB-C với `pio run -e standalone -t upload --upload-port COM3`. Chạy
+`.venv\Scripts\python.exe tools\provision_standalone.py COM3` một lần để gửi API key
+từ cấu hình máy vào NVS trên bo. Key được giữ qua lần tắt nguồn và không đi vào
+firmware build. Sau đó bo tự nối Wi-Fi từ `src/wifi_secrets.h` và mở phiên với
+Gemini 3.8 Live. Wi-Fi cần có Internet. Laptop chỉ còn cần khi nạp, cấu hình hoặc
+xem log USB ở 115200 baud.
 
-> Không sửa dòng code nào của nhóm. Chương trình chỉ import và gọi các hàm có sẵn trong
-> `Panda-Robotics-Client-/server/` (chương trình tự tìm: repo nhóm nằm cạnh thư mục này trong `MOON/`, hoặc thư mục này
-> nằm sẵn trong repo nhóm ở `firmware/kt_firmware/head-demo/`).
+Để đổi mạng của bo đầu mà không build lại, chạy
+`.venv\Scripts\python.exe tools\provision_standalone.py COM3 --wifi "Tên Wi-Fi 2,4 GHz"`
+và nhập mật khẩu trong cửa sổ dòng lệnh. Bo thân cần cùng mạng để nhận lệnh bánh.
 
----
+Khi hiện **LIVE DANG NGHE**, nói trực tiếp vào mic của Moon. Bo tự chỉnh gain và
+giữ phiên qua nhiều lượt. Bo tạm ngừng gửi mic trong lúc loa phát và 450 ms sau
+đó để tránh tự nghe tiếng loa. Bo đo tốc độ nhận âm thanh rồi chọn thời điểm
+phát để giảm thời gian chờ. Khi luồng tải chậm, bo đợi đệm thêm để tránh ngắt
+tiếng. Camera tắt trong chế độ này.
+
+Bánh mặc định khóa. Khi bo thân đã có nguồn riêng, cùng Wi-Fi và robot ở sàn
+trống, giữ **BOOT** trên bo đầu khoảng 1,2 giây sau khi máy đã khởi động để mở
+khóa. Giữ BOOT lần nữa để dừng và khóa bánh. Nói “dừng lại” hoặc “đứng yên”
+để hủy động tác đang chạy.
+
+- “Tiến”, “lùi”, “xoay trái” và “xoay phải” chạy từng nhịp ngắn.
+- “Lượn trái” và “lượn phải” chạy theo đường cong. “Tiến rồi rẽ trái” và
+  “tiến rồi rẽ phải” dừng một nhịp giữa hai động tác.
+- “Quay đầu” xoay theo vài nhịp ngắn. “Nhìn quanh” xoay qua hai hướng tại chỗ.
+- “Đi dạo” kéo dài tối đa 6 giây. “Tự khám phá xung quanh” chạy tối đa 20 giây.
+  Moon đi chậm từng đoạn khi cảm biến siêu âm phía trước báo đủ khoảng trống.
+  Moon dừng để lấy số đo mới và thử xoay tìm hướng khác khi đường bị chắn hoặc
+  thiếu số đo. Sau vài lần không tìm được hướng có số đo đủ xa, Moon dừng.
+
+Mất liên lạc với bo thân sẽ hủy động tác đang chạy. Mất phiên Live sẽ khóa
+bánh. Bo thân tự dừng khi lệnh điều khiển hết hạn.
+
+## Chế độ xử lý qua laptop
+
+Moon dùng camera, mic INMP441, màn hình TFT và loa trên bo đầu. Laptop nhận tín hiệu qua USB hoặc Wi-Fi, chạy Vision và gọi Gemini bằng một API key cho cả ba bước.
+
+- Mic robot gửi PCM 16-bit mono 16 kHz lên laptop. Khi chốt lượt nói, laptop gửi âm thanh sang **Gemini Transcribe Live** để lấy văn bản.
+- **Gemini Flash-Lite** trả lời câu hỏi, trò chuyện, kể chuyện hoặc chơi đố vui.
+- **Gemini TTS** tạo giọng của Moon từ câu trả lời. Laptop đổi PCM về 16 kHz và gửi xuống loa robot.
+
+**Demo hội thoại và di chuyển qua Gemini 3.8 Live.** Đóng phiên đang chạy và dùng `chay-demo.bat COM3`. Đổi COM3 theo máy. Mic và loa trên bo đầu đi qua USB, bo thân vẫn kết nối qua Wi‑Fi nếu chỉ dùng một dây. Mic tự bật khi demo mở và một phiên Gemini Live giữ ngữ cảnh qua nhiều lượt. Trong lúc loa phát, laptop gửi im lặng lên Gemini để Moon không tự bắt tiếng mình. Mic tự nghe lại sau khi Moon nói xong và khoảng đệm 450 ms đã qua. Dùng **Tắt mic** trên dashboard để ngừng gửi âm thanh.
+
+Bánh xe được khóa khi khởi động. Đặt robot xuống sàn trống, bấm **Cho phép di chuyển** rồi thử “Tiến lên một chút”, “Xoay sang trái” hoặc “Dừng lại”. Gemini gọi tool di chuyển trong cùng phiên hội thoại. Laptop chỉ gửi từng nhịp ngắn và kiểm tra phản hồi từ bo thân. **Dừng và khóa** trên dashboard dừng bánh ngay cả khi API mất kết nối. Dashboard ước tính độ trễ bằng thời điểm tín hiệu mic giảm xuống dưới ngưỡng và thời điểm gói âm thanh đầu tiên được gửi xuống bo.
+
+Để chạy không dây, cấp nguồn riêng cho hai bo, đặt Moon xuống sàn và chạy `chay-demo.bat --wifi`. Với “Đi dạo một chút” hoặc “Đi hướng nào cũng được”, Gemini chọn chế độ đi dạo tối đa 8 giây. Moon tự chọn lúc rẽ trái hoặc phải và dùng cảm biến phía trước để tránh vật cản. “Đứng yên” dừng cả chế độ đi dạo lẫn lệnh có hướng. Một lệnh rẽ, tiến hoặc lùi mới sẽ thay thế chuyến đi dạo.
+
+Thêm `--no-body` để thử riêng mic và loa. Camera mặc định tắt trong demo này, bật lại bằng `--with-camera`. Chế độ cũ có thể chạy bằng `--legacy-live`.
 
 ## 1. Luồng chạy
 
 ```
- Bạn nói ──► MIC ROBOT (INMP441, I2S_NUM_0 trên ESP32-S3)
-                │  micTask (main.cpp): đọc I2S, gửi PCM 16-bit lên laptop qua dây USB
-                │  (khung "PNDM", chỉ gửi khi laptop bật bằng lệnh "mic on")
-                ▼
-             Voice._listen_robot_mic() (tools/head_demo.py): tự dừng khi im lặng ~1,5 giây
-                │  Gemini Transcribe            (cùng model + cấu hình với dashboard: web/gemini-transcribe-bridge.js)
-                ▼  đổi giọng nói thành chữ, tự nhận tiếng Việt / Anh / Nhật
-             câu hỏi (chữ)
-                │  engine.chat()                 (server/llm/engine.py — Ngọc Anh)
-                ▼  từ điển / RAG bài học / LLM trả lời như gia sư cho bé
-             câu trả lời (chữ)
-                │  tools/moon_tts.py — 1 trong 2 giọng (bấm V để đổi):
-                │    • Fish Audio s2.1-pro-free (giống web/fish-tts.js, giọng FISH_VOICE_ID / _JP)
-                │    • giọng Gemini Kore (giống chế độ native của web/gemini-live-bridge.js)
-                ▼
-             MP3 ──► giải mã thành PCM 16-bit 16kHz (miniaudio)
-                │  dây USB: "pcm <n>\n" + n byte, gửi đúng nhịp phát (32KB/giây)
-                ▼
- ESP32-S3: bể chứa 32KB ──► audioTask ──► I2S ──► MAX98357 ──► LOA
+Mic robot → Gemini Transcribe Live → văn bản → Gemini Flash-Lite
+Câu trả lời → Gemini TTS (giọng Kore) → PCM 16 kHz → loa robot
 ```
 
 Cùng lúc, camera vẫn gửi ảnh lên laptop, AI cảm xúc vẫn chạy. Khi robot đang nghe/nghĩ/nói thì
@@ -58,7 +78,7 @@ mặt robot theo trạng thái trò chuyện; xong thì quay lại "nhại" cả
 | Board có **task âm thanh riêng** | `i2s_write()` đứng chờ loa phát. Nếu chạy trong `loop()` thì mặt robot đứng hình lúc robot nói. |
 | Phát **stereo** (2 kênh cùng 1 mẫu) | Giống bài `hw-tests/speaker-only` đã test tốt. Chế độ mono `ONLY_LEFT` trên ESP32-S3 có lúc xếp sai khung, gây méo. |
 | Nghe bằng **Gemini Transcribe** | Giống hệt dashboard của nhóm (model `gemini-3.5-transcribe-live`, 3 thứ tiếng, từ vựng riêng Moon/Kanji…), nên kết quả nhận dạng giống khi Thái demo trên web. |
-| LLM qua **API miễn phí** (Gemini Flash-Lite), không dùng `qwen3.5:2b` local nữa | Nhóm tập trung vào computer vision nên thầy cho phép phần AI còn lại gọi API. qwen 2b chạy local vừa chậm vừa trả lời kém. `tools/llm_online.py` vẫn dùng nguyên `server/llm/engine.py` của Ngọc Anh (bài học RAG, đóng vai, sửa lỗi ngữ pháp...), chỉ đổi "bộ óc" và dùng prompt dành cho model mạnh. |
+| Hội thoại dùng **Gemini Flash-Lite** | Moon có thể trò chuyện, kể chuyện và đố vui. Các luồng từ vựng vẫn dùng khi được hỏi. |
 | Mắt robot: **mặt + cảm xúc chạy local**, chỉ khi bé hỏi về đồ vật mới **gửi 1 ảnh lên API** | Camera chạy 13 hình/giây, còn bản API miễn phí chỉ cho khoảng 15 lần/phút, 500 lần/ngày. Gọi API liên tục thì vài phút là hết lượt. Model local nhanh, miễn phí, và ảnh không ra khỏi laptop. API (`tools/vision_api.py`) lo phần model local không làm được: nhận ra đồ vật bé đưa lên, gọi tên bằng 3 thứ tiếng. |
 | **Nghe tự động**: cứ nói là robot nghe, không cần bấm phím hay gọi "Moon ơi" | Robot rảnh thì mic luôn mở. Tiếng to hơn ồn nền của phòng kéo dài ít nhất 0,3 giây thì tính là bắt đầu nói, và robot giữ lại 0,6 giây trước đó để không mất chữ đầu câu. Ngừng 1,5 giây thì chốt câu. Câu ngắn dưới 0,5 giây (ho, gõ bàn) bị bỏ, không tốn lượt Gemini. Lúc robot đang nghĩ/nói và 0,8 giây sau đó thì không nghe, để robot không tự nghe tiếng loa của mình. Phòng ồn quá thì bấm **M** để tắt và quay về bấm Space. |
 
@@ -68,36 +88,13 @@ mặt robot theo trạng thái trò chuyện; xong thì quay lại "nhại" cả
    (BCLK 47, LRC 48, DIN 21, VIN 5V, GND) + **mic INMP441** (SCK 41, WS 40, SD 42, VDD 3V3,
    GND, L/R→GND để chọn kênh trái). Sơ đồ đầy đủ + lý do chọn 3 chân 40/41/42:
    `body-test/so-do-noi-day.html` mục 02b.
-2. **Gemini key** (bắt buộc cho phần nghe, miễn phí): vào https://aistudio.google.com/apikey →
-   tạo key → dán vào file **`head-demo/gemini-key.txt`** (chỉ 1 dòng). Hoặc xin Thái key nhóm
-   đang dùng cho dashboard (`GEMINI_API_KEY` trong `config/secrets.py`).
-   Tuỳ chọn: **`groq-key.txt`** (https://console.groq.com/keys), thêm một nguồn dự phòng nữa
-   khi Gemini hết lượt. Các file key **không** đưa lên git.
-3. **LLM (phần "suy nghĩ")**: mặc định gọi API miễn phí, dùng chung `gemini-key.txt`, không cần
-   cài thêm gì. Nếu một nguồn hết lượt miễn phí, quá tải hay lỗi thì tự chuyển sang nguồn kế tiếp
-   (nguồn bị lỗi được nghỉ 60 giây):
-   1. `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-flash-lite-latest`. Bản miễn phí
-      giới hạn số lần gọi **theo từng model**, nên xoay vòng 3 model được gấp khoảng 3 lần số câu
-      hỏi mỗi ngày. Mỗi câu mất khoảng 0,5–1,5 giây. (Bản Flash thường mạnh hơn, nhưng lúc thử
-      tháng 11/2026 hay báo quá tải và phải chờ 7–25 giây, không hợp để nói chuyện.)
-   2. Groq, nếu có `groq-key.txt`.
-   3. Ollama `qwen3.5:2b` của Ngọc Anh, nếu đang bật app Ollama. Mất mạng vẫn trả lời được.
-
-   Cửa sổ đen in ra nguồn nào vừa trả lời, ví dụ `[LLM] gemini-3.5-flash-lite tra loi sau 1.1s`.
-   Muốn chạy hoàn toàn offline như bản cũ: mở Ollama rồi chạy `chay-demo.bat --llm local`
-   (cài Ollama ở https://ollama.com/download, rồi `ollama pull qwen3.5:2b` một lần).
-4. **Giọng robot (TTS)**: có **`fish-key.txt`** (API key tài khoản https://fish.audio → API Keys)
-   thì dùng Fish Audio, không thì dùng giọng Gemini (cùng `gemini-key.txt`). File gồm:
-   ```
-   sk-fish-xxxxxxxx              ← dòng 1: API key
-   ID_Model = 9335xxxxxxxx       ← tuỳ chọn: ID giọng trong tài khoản Fish
-   ```
-   Không ghi `ID_Model` thì dùng `FISH_VOICE_ID` / `FISH_VOICE_ID_JP` trong `config/settings.py` của nhóm. Chọn cứng: `chay-demo.bat --tts fish` hoặc `--tts gemini`.
-5. **Internet**: phần nghe (Gemini Transcribe) và giọng đọc (Fish/Gemini) chạy online.
+2. **Gemini API key.** Dùng biến môi trường `GEMINI_API_KEY`, file local `head-demo/gemini-key.txt` (một dòng) hoặc key của nhóm trong `config/secrets.py`. Không đưa key lên Git.
+3. **Internet.** Cả nhận diện giọng nói, tạo câu trả lời và tạo giọng đều gọi Gemini.
+4. **Kiểm thử riêng đầu robot.** Chạy `chay-demo.bat COM3 --no-body --no-remote --brain off --ptt` (đổi `COM3` theo máy). Bấm **T** để thử loa hoặc **Space** rồi nói để thử cả lượt. Dùng `--debug-mic` nếu cần lưu WAV để kiểm tra mic.
 
 ## 4. Chạy
 
-1. Cắm board, mở thư mục `head-demo` trong VS Code → **Upload** (không bấm Monitor).
+1. Cắm bo đầu qua USB data và đóng Serial Monitor. Chỉ nạp firmware nếu bo chưa chạy `head-demo`.
 2. Bấm đúp **`chay-demo.bat`**. Lần đầu tự cài thư viện (vài phút).
 3. Cửa sổ hiện ra: video + cảm xúc như cam-emotion, dải chữ "GIONG NOI" ở dưới.
 
@@ -106,17 +103,17 @@ mặt robot theo trạng thái trò chuyện; xong thì quay lại "nhại" cả
 | *(không bấm gì)* | **Cứ nói**: robot tự nghe (mặt hiện "DANG NGHE..."), ngừng khoảng 1,5 giây là robot trả lời |
 | **M** | Tắt/bật nghe tự động (phòng ồn quá, robot hay nghe nhầm thì tắt). Chạy `chay-demo.bat --ptt` thì tắt ngay từ đầu |
 | **Space** | Bắt đầu nói (dùng khi đã tắt nghe tự động, hoặc muốn ép robot nghe ngay) |
-| **V** | Đổi giọng robot Fish Audio ↔ Gemini |
 | **T** | Thử loa: robot nói "Xin chào, mình là Moon…" (không cần mic) |
 | **+ / -** | To / nhỏ giọng robot. Mặc định **x1.00**: mỗi câu được chỉnh về mức to hết cỡ mà chưa méo. Lên tới x2.00 thì to hơn chút nữa nhưng méo nhẹ. Đổi mặc định bằng `chay-demo.bat --volume 0.8` |
 | **Q** hoặc Esc | Thoát |
 
-Thử loa không cần camera: `.venv\Scripts\python.exe tools\head_demo.py --say "Xin chào"`.
+Thử loa bằng một câu tiếng Việt: `.venv\Scripts\python.exe tools\head_demo.py --say "Xin chào"`.
 
 ## 4a. Chạy KHÔNG DÂY (qua WiFi)
 
 Cả đầu và thân đều nối laptop qua WiFi → robot chạy tự do, chỉ cần nguồn (sạc dự phòng).
 Ảnh camera, mic, loa, mặt robot đi qua WiFi bằng **đúng giao thức** như dây USB.
+Trong lượt thoại qua Wi-Fi, laptop tạm ngừng nhận ảnh để ưu tiên mic và loa. Ảnh hoạt động lại sau lượt thoại.
 
 1. **1 lần đầu, cần dây data**: tạo `src/wifi_secrets.h` (chép từ `src/wifi_secrets.example.h`,
    điền tên + mật khẩu Mobile hotspot của laptop, phải là 2,4GHz) rồi **Upload** bằng dây như mục 4.
@@ -388,17 +385,16 @@ Lái: giữ **W/S/A/D** ở cửa sổ đen "MOON dua xe" (W+A = cua trái), ho�
 |---|---|
 | Dải chữ báo `THIEU GEMINI KEY` | Tạo `gemini-key.txt` (mục 3). Camera + màn vẫn chạy bình thường. |
 | `Loi Gemini (...)` | Key sai/hết hạn, hoặc mạng chặn Gemini. Thử key khác hoặc mạng khác (phát WiFi điện thoại). |
-| Bấm Space, báo `Khong nghe ro` | Đọc dòng `[mic] ... nguong ..., to nhat ...` trong cửa sổ đen. `KHONG thay tieng noi` → nói to/gần mic hơn (cách 10–30 cm), hoặc giảm `MIN_VOICE_LEVEL` trong `tools/mic_clean.py`. Có tiếng nói mà Gemini vẫn trả `''` → nghe thử 2 file `debug_mic_last.wav` (thô) / `debug_mic_last_clean.wav` (bản gửi Gemini) trong `head-demo/`. |
-| Mic rè/lốp bốp, Gemini chép sai chữ | Có dòng `[mic] CANH BAO: ... so bi tran` → board còn firmware cũ, nạp lại `head-demo`. Không có dòng đó mà vẫn rè → ấn chặt dây mic (chân module INMP441 phải **hàn**, cắm hờ là rè), không sờ vào mạch lúc đang nói. |
-| `TTS loi - ...` | Mất mạng, key Fish sai/hết lượt free (bấm V đổi sang giọng Gemini). |
+| Bấm Space, báo `Khong nghe ro` | Đọc dòng `[mic] ... nguong ..., to nhat ...` trong cửa sổ đen. `KHONG thay tieng noi` → nói to/gần mic hơn (cách 10–30 cm), hoặc giảm `MIN_VOICE_LEVEL` trong `tools/mic_clean.py`. Có tiếng nói mà Gemini vẫn trả `''` → chạy với `--debug-mic` rồi nghe thử 2 file `debug_mic_last.wav` (thô) / `debug_mic_last_clean.wav` (bản gửi Gemini) trong `head-demo/`. |
+| Mic rè/lốp bốp hoặc log báo bước nhảy PCM | Dùng `--debug-mic` để nghe bản thu. Nếu lỗi lặp lại, kiểm tra kết nối USB, dây mic và phiên bản firmware trên bo. |
+| `TTS loi - ...` | Kiểm tra mạng, API key, quota và quyền dùng model Gemini TTS. |
 | Robot nói rè/vấp | Giảm âm lượng (`-`); kiểm tra dây loa (lần trước rè do dây jumper hỏng). |
 | `KHONG MO DUOC CONG` | Đóng Serial Monitor rồi chạy lại. |
 | Mặt robot đứng ở `CHO LAPTOP...` | Chưa chạy `.bat`, hoặc `.bat` báo lỗi (đọc cửa sổ đen). |
 
 ## 7. Giới hạn
 
-- Robot đã có mic (INMP441 → `Voice._listen_robot_mic()`). Mic laptop vẫn còn dùng được qua cờ
-  `--laptop-mic` để so sánh/debug khi nghi ngờ mic robot có vấn đề.
+- Robot đã có mic (INMP441 → `Voice._listen_robot_mic()`). Dùng `--debug-mic` khi cần lưu WAV để kiểm tra.
 - Màn robot chỉ hiện chữ không dấu (font ASCII); Kanji/Kana cần font tiếng Nhật như
   `firmware-demo/display.cpp`.
 - Vẫn phải cắm dây USB vào laptop. Bản cuối cùng chuyển sang WiFi + MQTT theo thiết kế của nhóm.

@@ -40,6 +40,14 @@ def voice_threshold(levels):
     return max(MIN_VOICE_LEVEL, float(np.percentile(levels, 15)) * VOICE_OVER_NOISE)
 
 
+def is_steady_noise(levels):
+    """A loud but nearly flat onset is usually motor or fan noise."""
+    if len(levels) < 6:
+        return False
+    low, middle, high = np.percentile(levels[-8:], [10, 50, 90])
+    return high - low <= max(2.0, middle * 0.08)
+
+
 def is_voice(levels):
     """Khung moi nhat co phai tieng noi khong. Lay trung vi 5 khung gan nhat (80 ms) de 1 tieng
     "tach" ngan (day long, cham tay vao mach) khong bi tinh la dang noi."""
@@ -53,7 +61,7 @@ def count_wraps(pcm):
     return int((np.abs(np.diff(x)) > 40000).sum())
 
 
-def clean(pcm, start_sec, end_sec):
+def clean(pcm, start_sec, end_sec, *, max_gain=MAX_GAIN):
     """Tra ve (pcm da lam sach, he so khuech dai). Chi giu doan start_sec..end_sec, them 0,3 s
     moi dau: Gemini can 1 chut lang truoc tieng noi moi nhan ra cau bat dau tu dau."""
     x = np.frombuffer(pcm, dtype=np.int16).astype(np.float64)
@@ -71,7 +79,7 @@ def clean(pcm, start_sec, end_sec):
     # 3. Chinh am luong ve 1 muc. Lay muc 99,9% thay vi mau to nhat de 1 tieng tach le khong
     #    lam ca cau bi chinh nho di.
     peak = float(np.percentile(np.abs(x), 99.9)) if len(x) else 0.0
-    gain = min(TARGET_PEAK / peak, MAX_GAIN) if peak > 0 else 1.0
+    gain = min(TARGET_PEAK / peak, max_gain) if peak > 0 else 1.0
     return np.clip(x * gain, -32767, 32767).astype(np.int16).tobytes(), gain
 
 
