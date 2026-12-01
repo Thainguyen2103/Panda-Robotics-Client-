@@ -27,24 +27,29 @@ struct Observation
   bool expressionObserved;
 };
 
-enum class Prompt : uint8_t { None, Happy, Surprised, Sad, Angry, Fearful };
+enum class Prompt : uint8_t { None, Happy, Surprised, Sad, Angry, Fearful, Greeting };
 
 class ScenePolicy
 {
 public:
   void observe(Observation scene);
+  void observePresence(uint8_t faces, uint32_t now);
   Prompt pending(uint32_t now) const;
   void spoken(Prompt prompt, uint32_t now);
   uint8_t faces() const { return candidate_.faces; }
+  uint8_t visibleFaces() const { return visibleFaces_; }
   void restartObservation();
 
 private:
   Observation candidate_{};
   uint32_t lastSpokenAt_ = 0;
+  uint32_t lastGreetingAt_ = 0, visibleSince_ = 0, absentSince_ = 0;
   uint32_t lastExpressionAt_ = 0;
   uint32_t episodeTrack_ = 0;
   Emotion evidence_ = Emotion::Unknown, episode_ = Emotion::Unknown;
   uint8_t samples_ = 0;
+  uint8_t visibleFaces_ = 0;
+  bool greeted_ = false;
   bool spokeForEpisode_ = false;
 };
 }

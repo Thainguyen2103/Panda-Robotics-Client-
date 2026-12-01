@@ -50,6 +50,26 @@ int main()
     policy.observe({t, 2, 2, Emotion::Fearful, 95, true});
   assert(policy.pending(54000) == Prompt::None);
 
+  ScenePolicy greeting;
+  greeting.observePresence(1, 100);
+  greeting.observePresence(3, 1200);
+  assert(greeting.pending(1500) == Prompt::None);
+  assert(greeting.pending(2600) == Prompt::Greeting && greeting.visibleFaces() == 3);
+  greeting.spoken(Prompt::Greeting, 2600);
+  for (uint32_t t : {3000u, 3600u, 4200u})
+    greeting.observe({t, 1, 3, Emotion::Happy, 97, true});
+  assert(greeting.pending(4200) == Prompt::None);
+  greeting.observe({7800, 1, 3, Emotion::Happy, 97, true});
+  assert(greeting.pending(7800) == Prompt::Happy);
+  greeting.spoken(Prompt::Happy, 7800);
+  greeting.observePresence(0, 10000);
+  greeting.observePresence(1, 10300);
+  assert(greeting.pending(25000) == Prompt::None);
+  greeting.observePresence(0, 26000);
+  greeting.observePresence(0, 32000);
+  greeting.observePresence(1, 32200);
+  assert(greeting.pending(33600) == Prompt::Greeting);
+
   const Box group[] = {{5, 50, 60, 125}, {89, 110, 145, 183}, {176, 150, 238, 236}};
   assert(closestFace(group, 3, 240, 320) == 1);
   assert(closestFace(group, 0, 240, 320) == -1);

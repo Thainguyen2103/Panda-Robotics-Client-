@@ -68,14 +68,54 @@ esp_err_t servePage(httpd_req_t *req)
   return httpd_resp_send(req, dashboard, HTTPD_RESP_USE_STRLEN);
 }
 
+void appendTelemetry(JsonObject stats, uint32_t now)
+{
+  const auto live = moonLive::viewTelemetry();
+  const auto vision = moonVision::viewTelemetry();
+  stats["cpu0"] = live.cpu0;
+  stats["cpu1"] = live.cpu1;
+  stats["rssi"] = live.rssi;
+  stats["heapFree"] = live.heapFree;
+  stats["heapLargest"] = live.heapLargest;
+  stats["psramFree"] = live.psramFree;
+  stats["audioSent"] = live.audioSent;
+  stats["audioReceived"] = live.audioReceived;
+  stats["micDrops"] = live.micDrops;
+  stats["speakerStarves"] = live.speakerStarves;
+  stats["speakerDrops"] = live.speakerDrops;
+  stats["body"] = live.body;
+  stats["armed"] = live.armed;
+  stats["blocked"] = live.blocked;
+  stats["distanceCm"] = live.distanceCm;
+  stats["left"] = live.left;
+  stats["right"] = live.right;
+  stats["motorResult"] = live.motorResult;
+  stats["lastMoveResult"] = live.lastMoveResult;
+  stats["cameraFrames"] = vision.cameraFrames;
+  stats["trackedFrames"] = vision.trackedFrames;
+  stats["detectMs"] = vision.detectMs;
+  stats["expressionAgeMs"] = vision.expressionAgeMs;
+  stats["jpegMs"] = encodeMs.load();
+  stats["detector"] = moonLive::usePicoFaceDetector() ? "ESPDet Pico 224" : "MSRMNP S8 V1";
+  stats["emotionClient"] = moonEmotion::clientActive(now);
+  stats["weatherLink"] = true;
+  if (const uint32_t id = moonEmotion::pendingSearch())
+    stats["searchPending"] = id;
+}
+
 esp_err_t serveScene(httpd_req_t *req)
 {
   const uint32_t now = millis();
   char query[40], previous[16];
   uint32_t after = 0;
-  if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
-      httpd_query_key_value(query, "after", previous, sizeof(previous)) == ESP_OK)
-    after = strtoul(previous, nullptr, 10);
+  bool telemetry = false;
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK)
+  {
+    if (httpd_query_key_value(query, "after", previous, sizeof(previous)) == ESP_OK)
+      after = strtoul(previous, nullptr, 10);
+    if (httpd_query_key_value(query, "stats", previous, sizeof(previous)) == ESP_OK)
+      telemetry = strcmp(previous, "1") == 0;
+  }
 
   requestAt = now;
   if (xSemaphoreTake(sceneLock, 0) != pdTRUE)
@@ -141,6 +181,8 @@ esp_err_t serveScene(httpd_req_t *req)
     doc["event"]["kind"] = event & 255;
     doc["event"]["ageMs"] = millis() - announcementAt.load();
   }
+  if (telemetry)
+    appendTelemetry(doc["telemetry"].to<JsonObject>(), now);
   const size_t length = serializeJson(doc, reinterpret_cast<char *>(sending + 2), JsonCapacity);
   if (doc.overflowed() || length >= JsonCapacity)
     return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Scene unavailable");
@@ -325,7 +367,7 @@ bool start()
     config.task_priority = 1;
     config.stack_size = 6144;
     config.max_open_sockets = 4;
-    config.max_uri_handlers = 4;
+    config.max_uri_handlers = 7;
     config.lru_purge_enable = true;
     config.recv_wait_timeout = config.send_wait_timeout = 2;
     const httpd_uri_t page = { .uri = "/", .method = HTTP_GET, .handler = servePage, .user_ctx = nullptr };

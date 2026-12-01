@@ -16,6 +16,27 @@ một lần. Bình thường và Ghê tởm/Khinh thường giữ im lặng.
 
 ## Chiếu góc nhìn của Moon trên laptop
 
+Từ thư mục gốc dự án, mở `Chay-Moon-Demo.bat` để dùng dashboard desktop trên
+Windows. Laptop và Moon cần ở cùng hotspot. Nếu đổi IP của bo, nhập địa chỉ mới
+ở thanh trên và bấm **Kết nối**. Bấm **F11** để chiếu toàn màn hình.
+
+Dashboard đọc camera, khung mặt, biểu cảm, Gemini Live, FPS, CPU, RAM và trạng
+thái bánh qua Wi-Fi. Bản firmware cũ vẫn hiển thị những trường có sẵn. Khi Moon
+đang dùng model biểu cảm trên laptop, dashboard mở `laptop_emotion.py` nếu đã
+có model, khóa ghép và tiến trình đó chưa chạy. Python cần `Pillow` để mở cửa
+sổ, cùng `numpy` và `onnxruntime` nếu chạy CoordConvNeXt.
+
+Dashboard cũng cập nhật thời tiết Đà Nẵng từ Open-Meteo qua kênh laptop đã
+ghép. Moon lấy giờ Việt Nam từ đồng hồ bo đã đồng bộ. Với tin tức, kết quả
+gần đây và thông tin thay đổi theo thời gian, Gemini Live gửi truy vấn cho
+dashboard qua cùng kênh ghép. Khung **Nguồn tra cứu web** giữ nguồn của lượt
+gần nhất. Chọn một dòng rồi bấm **Mở nguồn** để xem bài gốc.
+
+Mặc định laptop lấy tiêu đề và ngày đăng từ Google News RSS. Đặt biến môi
+trường `BRAVE_SEARCH_API_KEY` trước khi mở dashboard để dùng Brave Search,
+có thêm đoạn trích từ các trang web. Khi laptop tắt hoặc nguồn không đủ để
+xác minh, Moon báo chưa tra được và vẫn tiếp tục hội thoại qua Gemini Live.
+
 1. Nối laptop và Moon vào cùng hotspot điện thoại. Laptop dùng trình duyệt để
    hiển thị hình ảnh và kết quả nhận diện từ bo đầu.
 2. Mở địa chỉ `http://<IP-cua-Moon>:8766/`. Qua USB ở 115200 baud, gửi

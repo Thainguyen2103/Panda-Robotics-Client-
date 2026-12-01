@@ -39,7 +39,9 @@ string(REPLACE "(length < 1400)) && (GET_FREE_HEAP > 6000)" "(length < 6000)) &&
 string(REPLACE "case WSop_close: {" [=[case WSop_close: {
                 if (header->payloadLen >= 2) {
                     const unsigned code = (unsigned(payload[0]) << 8) | payload[1];
-                    Serial.printf("[LIVE] peer closed WebSocket: %u\n", code);
+                    Serial.printf("[LIVE] peer closed WebSocket: %u %.*s\n", code,
+                                  static_cast<int>(min(header->payloadLen - 2, size_t(160))),
+                                  reinterpret_cast<const char *>(payload + 2));
                 }]=] websocket_code "${websocket_code}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/WebSockets.cpp" CONTENT "${websocket_code}" @ONLY)
 

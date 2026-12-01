@@ -168,7 +168,7 @@ function renderEvent(event) {
   time.dateTime = timestamp.toISOString();
   time.textContent = timestamp.toLocaleTimeString('vi-VN');
   const label = ['','Moon bắt chuyện khi thấy nụ cười','Moon hỏi về điều bất ngờ',
-    'Moon hỏi thăm','Moon ngỏ lời giúp đỡ','Moon hỏi bạn có ổn không'][event.kind];
+    'Moon hỏi thăm','Moon ngỏ lời giúp đỡ','Moon hỏi bạn có ổn không','Moon chào người trước camera'][event.kind];
   if (!label) return;
   item.append(time, document.createTextNode(label));
   events.prepend(item);

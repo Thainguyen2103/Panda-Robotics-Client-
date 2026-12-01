@@ -597,13 +597,82 @@ static void updateIdle(unsigned long now)
   idleHoldMs = random(850, 1451);
 }
 
+static bool replyDirty = true;
+#ifdef MOON_VISION
+static char replyClock[6]{};
+static int replyWeather = -1;
+
+void faceSetReplyVisual(const char *clock, int weatherCode)
+{
+  if (strcmp(replyClock, clock) || replyWeather != weatherCode)
+  {
+    snprintf(replyClock, sizeof(replyClock), "%s", clock);
+    replyWeather = weatherCode;
+    replyDirty = true;
+  }
+}
+#endif
+
+#ifdef MOON_VISION
+static bool drawTopicIcon(GFXcanvas16 &g, const String &mode, uint16_t ink)
+{
+  static constexpr int size = 24;
+  static constexpr int scale = 4;
+  static constexpr struct
+  {
+    const char *expression;
+    uint32_t rows[size];
+  } icons[] = {
+#define MOON_ICON(name, ...) {"reply_" #name, {__VA_ARGS__}},
+#include "reply_topic_icons.inc"
+#undef MOON_ICON
+  };
+  for (const auto &icon : icons)
+  {
+    if (mode != icon.expression)
+      continue;
+    for (int row = 0; row < size; ++row)
+      for (int column = 0; column < size; ++column)
+        if (icon.rows[row] & (1u << (size - 1 - column)))
+          g.fillRect(FACE_CX + (column - size / 2) * scale,
+                     FACE_CY + (row - size / 2) * scale, scale, scale, ink);
+    return true;
+  }
+  return false;
+}
+#endif
+
 static void drawReplyIcon(GFXcanvas16 &g, const String &mode)
 {
   const int x = FACE_CX;
   const int y = FACE_CY;
   const uint16_t ink = COLOR_CYAN;
+#ifdef MOON_VISION
+  if (mode == "reply_name")
+  {
+    g.setFont(nullptr);
+    g.setTextSize(8);
+    g.setTextColor(ink);
+    g.setCursor(x - 95, y - 28);
+    g.print("MOON");
+    return;
+  }
+#endif
   if (mode == "reply_clock")
   {
+#ifdef MOON_VISION
+    if (*replyClock)
+    {
+      for (int i = 0; i < 3; ++i)
+        g.drawRoundRect(x - 91 + i, y - 37 + i, 182 - i * 2, 74 - i * 2, 11, ink);
+      g.setFont(nullptr);
+      g.setTextSize(5);
+      g.setTextColor(ink);
+      g.setCursor(x - 75, y - 17);
+      g.print(replyClock);
+      return;
+    }
+#endif
     for (int r = 38; r <= 42; ++r)
       g.drawCircle(x, y, r, ink);
     g.fillRect(x - 2, y - 26, 5, 28, ink);
@@ -612,11 +681,33 @@ static void drawReplyIcon(GFXcanvas16 &g, const String &mode)
   }
   else if (mode == "reply_weather")
   {
-    g.fillCircle(x + 22, y - 23, 21, COLOR_YELLOW);
+#ifdef MOON_VISION
+    if (replyWeather == 0)
+    {
+      g.fillCircle(x, y, 25, COLOR_YELLOW);
+      for (int i = 0; i < 8; ++i)
+      {
+        const float angle = i * (float)PI / 4.f;
+        drawThickLine(g, x + int(cosf(angle) * 32), y + int(sinf(angle) * 32),
+                      x + int(cosf(angle) * 42), y + int(sinf(angle) * 42), 2, COLOR_YELLOW);
+      }
+      return;
+    }
+    const bool wet = replyWeather >= 51;
+    if (replyWeather < 3)
+#endif
+      g.fillCircle(x + 22, y - 23, 21, COLOR_YELLOW);
     g.fillCircle(x - 23, y + 10, 17, ink);
     g.fillCircle(x - 1, y, 24, ink);
     g.fillCircle(x + 25, y + 15, 16, ink);
     g.fillRoundRect(x - 38, y + 8, 79, 24, 11, ink);
+#ifdef MOON_VISION
+    if (wet)
+      for (int i = -1; i <= 1; ++i)
+        drawThickLine(g, x + i * 20 + 4, y + 39, x + i * 20 - 1, y + 52, 2, ink);
+    if (replyWeather >= 95)
+      g.fillTriangle(x + 10, y + 16, x - 4, y + 43, x - 15, y + 23, COLOR_YELLOW);
+#endif
   }
   else if (mode == "reply_calendar")
   {
@@ -627,7 +718,7 @@ static void drawReplyIcon(GFXcanvas16 &g, const String &mode)
     for (int i = -1; i <= 1; ++i)
       g.fillRoundRect(x + i * 18 - 4, y + 6, 9, 9, 2, ink);
   }
-  else if (mode == "reply_story")
+  else if (mode == "reply_story" || mode == "reply_culture")
   {
     g.fillRoundRect(x - 43, y - 30, 41, 60, 5, ink);
     g.fillRoundRect(x + 2, y - 30, 41, 60, 5, ink);
@@ -660,8 +751,54 @@ static void drawReplyIcon(GFXcanvas16 &g, const String &mode)
     g.fillRoundRect(x - 14, y + 7, 28, 22, 5, COLOR_YELLOW);
     g.fillRoundRect(x - 12, y + 35, 24, 6, 3, COLOR_YELLOW);
   }
+#ifdef MOON_VISION
+  else if (mode == "reply_info")
+  {
+    for (int r = 36; r <= 39; ++r) g.drawCircle(x, y, r, ink);
+    g.fillCircle(x, y - 15, 5, ink);
+    g.fillRoundRect(x - 4, y - 4, 9, 26, 3, ink);
+  }
+  else if (mode == "reply_person")
+  {
+    g.fillCircle(x, y - 21, 18, ink);
+    g.fillRoundRect(x - 37, y + 4, 74, 40, 19, ink);
+  }
+  else if (mode == "reply_object")
+  {
+    drawThickLine(g, x - 39, y - 20, x, y - 41, 3, ink);
+    drawThickLine(g, x, y - 41, x + 39, y - 20, 3, ink);
+    drawThickLine(g, x - 39, y - 20, x, y + 2, 3, ink);
+    drawThickLine(g, x + 39, y - 20, x, y + 2, 3, ink);
+    drawThickLine(g, x - 39, y - 20, x - 39, y + 21, 3, ink);
+    drawThickLine(g, x + 39, y - 20, x + 39, y + 21, 3, ink);
+    drawThickLine(g, x, y + 2, x, y + 42, 3, ink);
+    drawThickLine(g, x - 39, y + 21, x, y + 42, 3, ink);
+    drawThickLine(g, x + 39, y + 21, x, y + 42, 3, ink);
+  }
+  else if (mode == "reply_science")
+  {
+    g.fillRoundRect(x - 9, y - 38, 18, 46, 4, ink);
+    g.fillTriangle(x, y - 9, x - 34, y + 33, x + 34, y + 33, ink);
+    g.fillRoundRect(x - 36, y + 26, 72, 14, 6, ink);
+    g.fillCircle(x - 9, y + 20, 4, COLOR_BG);
+    g.fillCircle(x + 9, y + 29, 3, COLOR_BG);
+  }
+  else if (mode == "reply_art")
+  {
+    g.fillRoundRect(x - 41, y - 34, 82, 69, 27, ink);
+    g.fillCircle(x + 21, y + 17, 12, COLOR_BG);
+    g.fillCircle(x - 22, y - 9, 8, COLOR_YELLOW);
+    g.fillCircle(x, y - 17, 8, 0xf800);
+    g.fillCircle(x + 22, y - 10, 8, 0x07e0);
+    g.fillCircle(x - 16, y + 15, 8, 0x001f);
+  }
+#endif
   else
   {
+#ifdef MOON_VISION
+    if (drawTopicIcon(g, mode, ink))
+      return;
+#endif
     g.fillRoundRect(x - 44, y - 31, 88, 58, 13, ink);
     g.fillTriangle(x - 25, y + 23, x - 25, y + 42, x - 4, y + 23, ink);
     for (int i = -1; i <= 1; ++i)
@@ -740,11 +877,7 @@ bool faceBegin()
   tft.setRotation(1);
   tft.fillScreen(COLOR_BG);
   tft.setTextWrap(false);
-
-  tft.setTextSize(2);
-  tft.setTextColor(scaleColor(COLOR_WHITE, 60));
-  tft.setCursor(10, 12);
-  tft.print("PANDA - cam xuc");
+  tft.cp437(true);
 
   lastBlinkMs = millis();
   return faceCanvas.getBuffer() != nullptr;
@@ -757,6 +890,7 @@ void faceSetExpression(const char *expression)
     return; // AI gửi lại cùng cảm xúc liên tục — đừng reset hoạt ảnh, mặt sẽ giật
   }
   currentExpression = expression;
+  replyDirty = true;
   animFrame = 0;
   blinking = false;
   eyeOpen = 100;
@@ -796,6 +930,8 @@ void faceTick()
   {
     return;
   }
+  if (currentExpression.startsWith("reply_") && !replyDirty)
+    return;
   unsigned long nowUs = micros();
   const unsigned long elapsedUs = nowUs - lastFrameUs;
   if (elapsedUs < FACE_RENDER_US)
@@ -821,4 +957,5 @@ void faceTick()
   animFrame++;
 #endif
   renderFace();
+  replyDirty = false;
 }

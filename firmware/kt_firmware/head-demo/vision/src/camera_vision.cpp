@@ -29,6 +29,7 @@ std::atomic<QueueHandle_t> scenes{nullptr};
 std::atomic<bool> active{true}, classifierReady{false};
 std::atomic<bool> detectionEnabled{true};
 std::atomic<unsigned> faceCount{0}, frames{0}, missedFrames{0}, detectMs{0}, emotionMs{0}, happyPercent{0};
+std::atomic<uint32_t> faceCountAt{0};
 std::atomic<unsigned> captureWaitMs{0}, sourceAgeMs{0}, expressionRuns{0};
 std::atomic<unsigned> remoteCrops{0}, remoteAgeMs{0};
 std::atomic<unsigned> trackedFrames{0}, trackingMisses{0};
@@ -474,6 +475,7 @@ void run(void *queue)
           }
         }
         faceCount = count;
+        faceCountAt = now;
         ++frames;
         if (detecting())
         {
@@ -621,6 +623,16 @@ uint32_t frameTime(const camera_fb_t &frame)
 unsigned processedFrames()
 {
   return frames.load();
+}
+
+uint8_t visibleFaces(uint32_t now)
+{
+  return detecting() && now - faceCountAt.load() <= GazeHoldMs ? static_cast<uint8_t>(faceCount.load()) : 0;
+}
+
+ViewTelemetry viewTelemetry()
+{
+  return {sampledFrames.load(), trackedFrames.load(), detectMs.load(), remoteAgeMs.load()};
 }
 
 void submitRemoteExpression(uint32_t at, uint32_t track, int label, unsigned confidence, unsigned happy)
