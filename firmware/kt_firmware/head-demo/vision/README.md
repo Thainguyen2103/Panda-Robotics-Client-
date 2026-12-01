@@ -32,10 +32,14 @@ gần đây và thông tin thay đổi theo thời gian, Gemini Live gửi truy 
 dashboard qua cùng kênh ghép. Khung **Nguồn tra cứu web** giữ nguồn của lượt
 gần nhất. Chọn một dòng rồi bấm **Mở nguồn** để xem bài gốc.
 
-Mặc định laptop lấy tiêu đề và ngày đăng từ Google News RSS. Đặt biến môi
-trường `BRAVE_SEARCH_API_KEY` trước khi mở dashboard để dùng Brave Search,
-có thêm đoạn trích từ các trang web. Khi laptop tắt hoặc nguồn không đủ để
-xác minh, Moon báo chưa tra được và vẫn tiếp tục hội thoại qua Gemini Live.
+Với câu hỏi tra web tổng quát, laptop dùng Gemini 2.5 Flash-Lite và Google
+Search khi có khóa `GEMINI_API_KEY` trong môi trường hoặc `config/secrets.py`.
+Dashboard hiện nguồn và mở một trang cục bộ với câu trả lời có căn cứ cùng
+gợi ý của Google. Nếu Google không trả kết quả có nguồn trong thời gian
+chờ, dashboard thử lấy tiêu đề và ngày đăng từ Google News RSS. Có thể chọn
+Brave Search bằng biến môi trường `BRAVE_SEARCH_API_KEY`. Tỷ giá tiếp tục
+lấy trực tiếp từ Vietcombank. Khi laptop tắt, Moon vẫn hội thoại qua Gemini
+Live và báo khi chưa xác minh được dữ liệu mới.
 
 1. Nối laptop và Moon vào cùng hotspot điện thoại. Laptop dùng trình duyệt để
    hiển thị hình ảnh và kết quả nhận diện từ bo đầu.

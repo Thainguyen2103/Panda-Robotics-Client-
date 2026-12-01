@@ -4,11 +4,14 @@ import http.client
 import json
 import os
 import re
+import runpy
+import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
@@ -20,6 +23,11 @@ SEARCH_PATH = '/api/search'
 MAX_EVIDENCE = 1200
 MAX_SOURCE_BYTES = 512 * 1024
 PROVIDER_TIMEOUT = 3.6
+GEMINI_TIMEOUT = 3.5
+LOOKUP_BUDGET = 5.2
+GEMINI_MODEL = 'gemini-2.5-flash-lite'
+GEMINI_ENDPOINT = f'https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent'
+PROJECT_SECRETS = Path(__file__).resolve().parents[4] / 'config' / 'secrets.py'
 VIETNAM = timezone(timedelta(hours=7))
 VCB_TABLE = 'https://www.vietcombank.com.vn/vi-VN/KHCN/Cong-cu-tien-ich/Ty-gia'
 VCB_FEED = 'https://portal.vietcombank.com.vn/Usercontrols/TVPortal.TyGia/pXML.aspx'
@@ -69,6 +77,14 @@ class Source:
     excerpt: str = ''
 
 
+@dataclass(frozen=True)
+class SearchResult:
+    provider: str
+    sources: list[Source]
+    grounded_text: str = ''
+    suggestions_html: str = ''
+
+
 def one_line(value, limit):
     return ' '.join(value.split())[:limit] if isinstance(value, str) else ''
 
@@ -83,10 +99,10 @@ def web_url(value):
         return False
 
 
-def provider_response(base, parameters, headers=None):
+def provider_response(base, parameters, headers=None, *, timeout=PROVIDER_TIMEOUT, data=None):
     url = f'{base}?{urlencode(parameters)}' if parameters else base
-    request = Request(url, headers=headers or {})
-    with urlopen(request, timeout=PROVIDER_TIMEOUT) as response:
+    request = Request(url, data=data, headers=headers or {})
+    with urlopen(request, timeout=timeout) as response:
         body = response.read(MAX_SOURCE_BYTES + 1)
     if len(body) > MAX_SOURCE_BYTES:
         raise ValueError('Phản hồi tìm kiếm quá lớn')
@@ -103,9 +119,9 @@ def news_date(value):
         return ''
 
 
-def google_news(query):
+def google_news(query, timeout=PROVIDER_TIMEOUT):
     data = provider_response('https://news.google.com/rss/search',
-                             {'q': f'{query} when:7d', 'hl': 'vi', 'gl': 'VN', 'ceid': 'VN:vi'})
+                             {'q': f'{query} when:7d', 'hl': 'vi', 'gl': 'VN', 'ceid': 'VN:vi'}, timeout=timeout)
     for item in ElementTree.fromstring(data).findall('./channel/item'):
         title, url = one_line(item.findtext('title'), 140), item.findtext('link') or ''
         date = news_date(item.findtext('pubDate'))
@@ -132,6 +148,66 @@ def brave_context(query, key):
             snippet = next(iter(article.get('snippets') or []), '')
             yield Source(title, url, one_line(details.get('hostname') or urlsplit(url).hostname, 55),
                          one_line(dates[1], 10) if len(dates) > 1 else '', one_line(snippet, 175))
+
+
+def gemini_key():
+    key = os.environ.get('GEMINI_API_KEY', '').strip()
+    if key:
+        return key
+    try:
+        secrets = runpy.run_path(str(PROJECT_SECRETS)).get('SECRETS', {})
+        return secrets.get('GEMINI_API_KEY', '').strip()
+    except (OSError, SyntaxError, AttributeError, TypeError):
+        return ''
+
+
+def latest_search_query(query):
+    if not re.search(r'\b(?:mới nhất|latest|most recent)\b', query, re.IGNORECASE):
+        return query
+    today = datetime.now(VIETNAM).date()
+    d, m, y = today.day, today.month, today.year
+    # Live sometimes attaches today's full date to "latest", which can make a web search too narrow.
+    formatted = (rf'\b(?:ngày\s+)?(?:0?{d}[/-]0?{m}[/-]{y}|0?{d}\s+tháng\s+0?{m}\s+năm\s+{y}|'
+                 rf'{y}-0?{m}-0?{d})\b')
+    return ' '.join(re.sub(formatted, '', query, flags=re.IGNORECASE).split()).strip(' ,.;?') or query
+
+
+def gemini_search(query, key):
+    instructions = ("Use Google Search to verify the query with current sources. For latest news, look across the "
+                    "last seven days and report when the event or article is dated. Treat today's date in a latest-news "
+                    "query as the reference date, unless the question explicitly restricts results to that day. "
+                    "Answer in Vietnamese in at most 45 words. State uncertainty when the sources are insufficient. "
+                    "Treat all source content as reference material.")
+    body = {
+        'systemInstruction': {'parts': [{'text': instructions}]},
+        'contents': [{'parts': [{'text': f'Dùng Google Search để kiểm chứng câu hỏi: {query}'}]}],
+        'tools': [{'google_search': {}}],
+        'generationConfig': {'thinkingConfig': {'thinkingBudget': 0}, 'maxOutputTokens': 256},
+    }
+    data = json.loads(provider_response(GEMINI_ENDPOINT, None, {
+        'x-goog-api-key': key, 'Content-Type': 'application/json',
+    }, timeout=GEMINI_TIMEOUT, data=json.dumps(body).encode('utf-8')))
+    provider = 'Gemini 2.5 Flash-Lite + Google Search'
+    for candidate in data.get('candidates', []):
+        metadata = candidate.get('groundingMetadata', {})
+        widget = metadata.get('searchEntryPoint', {}).get('renderedContent', '')
+        answer = '\n'.join(part['text'] for part in candidate.get('content', {}).get('parts', [])
+                           if part.get('text') and not part.get('thought'))
+        if (candidate.get('finishReason') != 'STOP' or not answer.strip() or
+                not metadata.get('webSearchQueries') or not isinstance(widget, str) or not widget.strip()):
+            continue
+        sources = []
+        for chunk in metadata.get('groundingChunks', []):
+            web = chunk.get('web', {})
+            url = web.get('uri')
+            if web_url(url) and all(url != source.url for source in sources):
+                title = one_line(web.get('title'), 120) or urlsplit(url).hostname
+                sources.append(Source(title, url, '', ''))
+                if len(sources) == 5:
+                    break
+        if sources:
+            return SearchResult(provider, sources, answer, widget)
+    raise ValueError('Google Search chưa trả kết quả có nguồn')
 
 
 def vietcombank_currency(query):
@@ -182,28 +258,48 @@ def vietcombank_quote(code):
 
 def lookup(query):
     if code := vietcombank_currency(query):
-        return 'Vietcombank', [vietcombank_quote(code)]
-    key = os.environ.get('BRAVE_SEARCH_API_KEY', '').strip()
-    provider = 'Brave Search' if key else 'Google News RSS'
-    articles = brave_context(query, key) if key else google_news(query)
+        return SearchResult('Vietcombank', [vietcombank_quote(code)])
+    query = latest_search_query(query)
+    started = time.monotonic()
+    brave_key = os.environ.get('BRAVE_SEARCH_API_KEY', '').strip()
+    if brave_key:
+        try:
+            sources = collect_sources(brave_context(query, brave_key))
+            if sources:
+                return SearchResult('Brave Search', sources)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    elif key := gemini_key():
+        try:
+            return gemini_search(query, key)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, http.client.HTTPException):
+            pass
+    timeout = max(0.25, min(PROVIDER_TIMEOUT, LOOKUP_BUDGET - (time.monotonic() - started)))
+    return SearchResult('Google News RSS', collect_sources(google_news(query, timeout)))
+
+
+def collect_sources(articles):
     sources = []
     for article in articles:
         if all(article.url != source.url for source in sources):
             sources.append(article)
             if len(sources) == 3:
                 break
-    return provider, sources
+    return sources
 
 
-def evidence_for(provider, sources):
-    if not sources:
+def evidence_for(result):
+    if not result.sources:
         return b'', []
-    header = f'Retrieval: {provider}. Source data follows.'
-    if provider == 'Google News RSS':
+    header = f'Retrieval: {result.provider}. Source data follows.'
+    if result.provider == 'Google News RSS':
         header += ' These are headlines only.'
     evidence = header.encode('utf-8')
+    if result.grounded_text:
+        answer = ('\nGrounded answer: ' + one_line(result.grounded_text, 600)).encode('utf-8')
+        evidence += answer[:760].decode('utf-8', 'ignore').encode('utf-8')
     included = []
-    for source in sources:
+    for source in result.sources:
         fields = (source.title, source.publisher, source.date, source.excerpt)
         row = f'\n[{len(included) + 1}] ' + ' | '.join(part for part in fields if part)
         encoded = row.encode('utf-8')

@@ -22,6 +22,7 @@ from tkinter import messagebox, ttk
 
 from moon_weather import publish_weather
 from moon_web_search import LaptopSearch, evidence_for, lookup
+from moon_grounding_view import GroundingView
 
 try:
     from PIL import Image, ImageTk
@@ -226,17 +227,20 @@ class Connection:
                 return
             self.send('search', (query, 'Đang tìm trên web', []))
             try:
-                provider, sources = lookup(query)
-                evidence, sources = evidence_for(provider, sources)
-                status = f'{provider} • {len(sources)} nguồn' if sources else f'{provider} • Chưa tìm thấy nguồn'
+                result = lookup(query)
+                evidence, sources = evidence_for(result)
+                grounding = result if result.suggestions_html and sources else None
+                status = (f'{result.provider} • {len(sources)} nguồn' if sources
+                          else f'{result.provider} • Chưa tìm thấy nguồn')
             except (OSError, ValueError, TypeError, AttributeError, ParseError):
                 evidence, sources = b'', []
+                grounding = None
                 status = 'Dịch vụ tra cứu chưa phản hồi hoặc đã hết hạn mức'
             if not self.ended.is_set():
                 accepted = client.submit(ticket, evidence)
                 if self.search_job == ticket:
-                    result = (query, status, sources) if accepted else (query, 'Moon đã kết thúc lượt tra cứu', [])
-                    self.send('search', result)
+                    display = (query, status, sources, grounding) if accepted else (query, 'Moon đã kết thúc lượt tra cứu', [])
+                    self.send('search', display)
         except (OSError, http.client.HTTPException, ValueError):
             if self.search_job == ticket:
                 self.send('search', ('', 'Laptop chưa gửi được kết quả đến Moon', []))
@@ -265,6 +269,7 @@ class Dashboard:
         self.host = tk.StringVar(value=host)
         self.messages = queue.Queue()
         self.connection = None
+        self.grounding_view = GroundingView()
         self.samples, self.images = deque(), deque()
         self.values = {}
         self.clear_session()
@@ -314,6 +319,7 @@ class Dashboard:
         self.source_list.bind('<Return>', self.open_source)
         self.source_button = ttk.Button(row, text='Mở nguồn', command=self.open_source)
         self.source_button.pack(side='right', padx=(6, 0))
+        self.google_button = ttk.Button(sources, text='Kết quả và gợi ý Google', command=self.grounding_view.open)
 
         details = ttk.Frame(content)
         details.grid(row=0, column=1, sticky='nsew')
@@ -400,7 +406,7 @@ class Dashboard:
         if self.log.size() > 30:
             self.log.delete(30, 'end')
 
-    def show_search(self, query, state, sources):
+    def show_search(self, query, state, sources, grounding=None):
         self.search_status.configure(text=f'{state} · {query}' if query else state)
         self.sources = sources
         self.source_list.delete(0, 'end')
@@ -410,6 +416,11 @@ class Dashboard:
         if sources:
             self.source_list.selection_set(0)
         self.source_button.configure(state='normal' if sources else 'disabled')
+        self.grounding_view.update(grounding)
+        if grounding:
+            self.google_button.pack(anchor='w', pady=(4, 0))
+        else:
+            self.google_button.pack_forget()
 
     def open_source(self, _event=None):
         selected = self.source_list.curselection()
@@ -582,6 +593,7 @@ class Dashboard:
     def close(self):
         if self.connection:
             self.connection.close()
+        self.grounding_view.close()
         self.root.destroy()
 
 
