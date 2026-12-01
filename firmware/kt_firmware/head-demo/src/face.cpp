@@ -46,6 +46,11 @@ static const int EYE_LX = FACE_CX - 56;
 static const int EYE_RX = FACE_CX + 56;
 
 static const unsigned long FRAME_US = 30000UL;
+#ifdef MOON_VISION
+static const unsigned long FACE_RENDER_US = 50000UL;
+#else
+static const unsigned long FACE_RENDER_US = FRAME_US;
+#endif
 static const float MOTION = 1.75f;
 
 static const unsigned long BLINK_CLOSE_MS = 70;
@@ -62,6 +67,8 @@ static unsigned long blinkStartMs = 0;
 static unsigned long nextBlinkGapMs = 3000;
 static bool blinking = false;
 static uint8_t eyeOpen = 100;
+static bool gazeTracking = false;
+static float gazeTargetX = 0, gazeTargetY = 0, gazeX = 0, gazeY = 0;
 
 static const char *const IDLE_FACES[] = {"happy", "sad", "angry", "surprised", "glance"};
 static constexpr uint8_t IDLE_COUNT = sizeof(IDLE_FACES) / sizeof(IDLE_FACES[0]);
@@ -129,8 +136,10 @@ static void fillPill(GFXcanvas16 &g, int cx, int cy, int w, int h, float tiltDeg
 static const int GLOW_OUTER = 14;
 static const int GLOW_INNER = 6;
 
-static void drawEye(GFXcanvas16 &g, const EyePose &e, uint8_t blinkOpen)
+static void drawEye(GFXcanvas16 &g, EyePose e, uint8_t blinkOpen)
 {
+  e.cx += (int)roundf(gazeX);
+  e.cy += (int)roundf(gazeY);
   int h = max(4, e.h * (int)blinkOpen / 100);
   int w = max(8, e.w);
 
@@ -165,6 +174,8 @@ static void drawArc(GFXcanvas16 &g, int cx, int cy, bool mirror,
 
 static void drawArcEye(GFXcanvas16 &g, int cx, int cy, bool mirror, uint16_t color)
 {
+  cx += (int)roundf(gazeX);
+  cy += (int)roundf(gazeY);
   drawArc(g, cx, cy, mirror, 36, 24, 22, scaleColor(color, 20));
   drawArc(g, cx, cy, mirror, 32, 22, 13, color);
 }
@@ -282,6 +293,19 @@ static void faceSurprised(GFXcanvas16 &g, uint32_t f, uint8_t open)
   EyePose r = {EYE_RX, FACE_CY - 2, 68 + pulse, 90 + pulse, 0.0f, COLOR_ORANGE, 0};
   drawEye(g, l, open);
   drawEye(g, r, open);
+}
+
+static void faceFearful(GFXcanvas16 &g, uint32_t f, uint8_t open)
+{
+  const int shake = (int)((f / 3) % 3) - 1;
+  drawEye(g, {EYE_LX + shake, FACE_CY - 5, 43, 83, 0.0f, COLOR_PURPLE, 8}, open);
+  drawEye(g, {EYE_RX + shake, FACE_CY - 5, 43, 83, 0.0f, COLOR_PURPLE, -8}, open);
+}
+
+static void faceDisgusted(GFXcanvas16 &g, uint8_t open)
+{
+  drawEye(g, {EYE_LX, FACE_CY + 9, 57, 35, 0.0f, COLOR_TEAL, -10}, open);
+  drawEye(g, {EYE_RX, FACE_CY + 3, 53, 49, 0.0f, COLOR_TEAL, -10}, open);
 }
 
 static void faceWink(GFXcanvas16 &g, uint32_t f)
@@ -653,7 +677,9 @@ static void renderFace()
 
   g.fillScreen(COLOR_BG);
 
-  if (m.startsWith("reply_"))
+  if (gazeTracking && currentExpression == "idle")
+    faceNeutral(g, f, eyeOpen, 0, 0);
+  else if (m.startsWith("reply_"))
     drawReplyIcon(g, m);
   else if (m == "happy")
     faceHappy(g, f);
@@ -663,6 +689,10 @@ static void renderFace()
     faceAngry(g, f, eyeOpen);
   else if (m == "surprised")
     faceSurprised(g, f, eyeOpen);
+  else if (m == "fearful")
+    faceFearful(g, f, eyeOpen);
+  else if (m == "disgusted")
+    faceDisgusted(g, eyeOpen);
   else if (m == "wink")
     faceWink(g, f);
   else if (m == "sleepy")
@@ -753,6 +783,13 @@ void faceSetCaption(const char *text)
   tft.print(text);
 }
 
+void faceSetGaze(int x, int y, bool tracking)
+{
+  gazeTracking = tracking;
+  gazeTargetX = tracking ? constrain(x * .042f, -27.f, 27.f) : 0.f;
+  gazeTargetY = tracking ? constrain(y * .023f, -13.f, 13.f) : 0.f;
+}
+
 void faceTick()
 {
   if (faceCanvas.getBuffer() == nullptr)
@@ -760,16 +797,28 @@ void faceTick()
     return;
   }
   unsigned long nowUs = micros();
-  if (nowUs - lastFrameUs < FRAME_US)
+  const unsigned long elapsedUs = nowUs - lastFrameUs;
+  if (elapsedUs < FACE_RENDER_US)
   {
     return;
   }
   lastFrameUs = nowUs;
   const unsigned long now = millis();
-  if (currentExpression == "idle")
+  gazeX += .24f * (gazeTargetX - gazeX);
+  gazeY += .24f * (gazeTargetY - gazeY);
+  if (currentExpression == "idle" && !gazeTracking)
     updateIdle(now);
-  if (currentExpression != "idle" || idleExpression == "neutral")
+  if (gazeTracking || currentExpression != "idle" || idleExpression == "neutral")
     updateBlink(now);
+#ifdef MOON_VISION
+  // The blocking SPI transfer occupies the display core. Pace it at 20 fps
+  // while advancing the existing 30 ms animation timeline by elapsed time.
+  static unsigned long frameRemainderUs = 0;
+  const unsigned long animationUs = frameRemainderUs + min(elapsedUs, 120000UL);
+  animFrame += animationUs / FRAME_US;
+  frameRemainderUs = animationUs % FRAME_US;
+#else
   animFrame++;
+#endif
   renderFace();
 }

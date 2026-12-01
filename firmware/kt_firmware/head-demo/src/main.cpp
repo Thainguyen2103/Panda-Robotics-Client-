@@ -10,6 +10,10 @@
 #include "esp_camera.h"
 #include "face.h"
 #include "standalone_live.h"
+#ifdef MOON_VISION
+#include "camera_vision.h"
+#include "vision_view.h"
+#endif
 
 // Tên + mật khẩu WiFi (file riêng, không đưa lên git — giống body-test). Chưa có file thì
 // chép wifi_secrets.example.h thành wifi_secrets.h rồi điền. Để trống = chỉ chạy qua dây USB.
@@ -203,6 +207,12 @@ static bool setupCamera(bool wifi)
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 24000000;
+#ifdef MOON_VISION
+  config.pixel_format = PIXFORMAT_RGB565;
+  config.grab_mode = CAMERA_GRAB_LATEST;
+  config.frame_size = moonLive::squareCameraTest() ? FRAMESIZE_240X240 : FRAMESIZE_QVGA;
+  config.fb_count = 2;
+#else
   config.pixel_format = PIXFORMAT_JPEG;
   config.grab_mode = CAMERA_GRAB_LATEST;
   // Use smaller frames on Wi-Fi so a JPEG cannot block the audio stream for long.
@@ -210,9 +220,20 @@ static bool setupCamera(bool wifi)
   config.frame_size = wifi ? FRAMESIZE_QVGA : FRAMESIZE_VGA;
   config.jpeg_quality = wifi ? 20 : 12;
   config.fb_count = 2;
+#endif
   config.fb_location = CAMERA_FB_IN_PSRAM;
 
-  if (esp_camera_init(&config) != ESP_OK)
+  auto cameraError = esp_camera_init(&config);
+#ifdef MOON_VISION
+  if (cameraError != ESP_OK)
+  {
+    Serial.printf("[CAM CONFIG] continuous capture failed: %s\n", esp_err_to_name(cameraError));
+    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+    config.fb_count = 1;
+    cameraError = esp_camera_init(&config);
+  }
+#endif
+  if (cameraError != ESP_OK)
   {
     return false;
   }
@@ -223,6 +244,12 @@ static bool setupCamera(bool wifi)
   s->set_bpc(s, 1);
   s->set_wpc(s, 1);
   s->set_raw_gma(s, 1);
+#ifdef MOON_VISION
+  const auto &size = resolution[s->status.framesize];
+  Serial.printf("[CAM CONFIG] pid=%04x width=%u height=%u buffers=%u xclk=%d psram_dma=%d\n",
+                unsigned(s->id.PID), unsigned(size.width), unsigned(size.height), unsigned(config.fb_count),
+                config.xclk_freq_hz, esp_camera_get_psram_mode());
+#endif
   return true;
 }
 
@@ -826,9 +853,17 @@ void setup()
     camFailed = true;
     return;
   }
+#ifdef MOON_VISION
+  const bool visionReady = setupCamera(true) && moonVision::start();
+  moonView::setCameraActive(visionReady);
+  if (!moonView::start())
+    logLine("[VIEW] dashboard unavailable");
+  logLine(visionReady ? "[VISION] camera ready" : "[VISION] camera unavailable; voice still enabled");
+#else
   // Camera CHƯA bật ở đây — chỉ bật khi có laptop dùng tới (startCameraIfNeeded()).
   logLine(String("Man hinh OK, loa ") + (ampReady ? "OK" : "LOI") + ", mic " + (micReady ? "OK" : "LOI") +
           ". Camera bat khi laptop noi vao.");
+#endif
 }
 
 void loop()

@@ -1,6 +1,11 @@
 #ifdef MOON_STANDALONE
 #include "standalone_live.h"
 #include "standalone_motion.h"
+#ifdef MOON_VISION
+#include "camera_vision.h"
+#include "emotion_link.h"
+#include "vision_view.h"
+#endif
 #include "face.h"
 #include "google_live_roots.h"
 #include <ArduinoJson.h>
@@ -9,6 +14,10 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <esp_heap_caps.h>
+#if defined(MOON_VISION) && defined(CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER) && !CONFIG_FREERTOS_SMP
+#include <esp_timer.h>
+#include <freertos/idf_additions.h>
+#endif
 #include <mbedtls/base64.h>
 #include <atomic>
 #include <cmath>
@@ -32,12 +41,19 @@ constexpr char PROMPT[] =
     "Questions, examples, quotes, and negated commands never move the robot. "
     "An accepted command is starting or scheduled. Do not claim completion, angles, or distance traveled. "
     "Report locked as 'Bánh đang khóa, giữ nút BOOT để mở.' Report body_unavailable as "
-    "'Moon chưa nhận được tín hiệu từ bo thân.' Keep movement confirmations very short.";
+    "'Moon chưa nhận được tín hiệu từ bo thân.' Keep movement confirmations very short."
+#ifdef MOON_VISION
+    " A CAMERA_EVENT is a local camera observation. Speak just the supplied Vietnamese line verbatim. "
+    "A camera event never calls a tool and a facial expression is only a visible cue."
+#endif
+    ;
 constexpr size_t MIC_BYTES = 3200;  // 200 ms of 8 kHz PCM16
 constexpr size_t MIC_QUEUE_BYTES = 64 * 1024;
 constexpr size_t PRE_ROLL = 18;     // about 288 ms of local audio
 constexpr size_t PLAYBACK_HIGH_WATER = 192000; // six seconds, leaves room for in-flight audio
 constexpr uint32_t REPLY_TIMEOUT = 10000;
+constexpr uint32_t SETUP_TIMEOUT = 10000;
+constexpr size_t INPUT_JSON_BYTES = 5300;
 constexpr int PLAYBACK_GAIN = 55;
 constexpr uint32_t PCM_BYTES_PER_SEC = 32000;
 constexpr uint32_t SPEECH_END_MS = 450;
@@ -80,17 +96,31 @@ std::atomic<uint32_t> firstAudioAt{0}, replyBytes{0}, replyStarves{0};
 std::atomic<uint32_t> lastOutputPacketAt{0};
 std::atomic<uint32_t> speakerWrites{0}, speakerStarves{0};
 std::atomic<uint32_t> lastSpeaker{0}, micReads{0}, micDropped{0}, speechAt{0};
+#ifdef MOON_VISION
+moonVision::ScenePolicy scenePolicy;
+std::atomic<bool> cameraOnly{false};
+enum class CameraTest : uint8_t { None, Qvga, Square };
+CameraTest cameraTest = CameraTest::None;
+constexpr char CameraTestKey[] = "cam-test";
+constexpr char FaceDetectorKey[] = "face-detector";
+bool picoFaceDetector = false;
+std::atomic<uint32_t> sceneRequestedAt{0};
+uint16_t cameraRequest = 0;
+std::atomic<uint16_t> cameraSpeech{0};
+#endif
 std::atomic<int> micPeak{0};
 uint32_t uploaded = 0, received = 0, droppedOutput = 0;
 uint32_t nextSend = 0, buttonDown = 0;
 uint32_t userAudioSentAt = 0;
 uint32_t wifiRetryAt = 0;
 uint32_t clockRetryAt = 0;
-uint8_t inputSamples[MIC_BYTES];
-char inputJson[5300];
+uint8_t *inputSamples = nullptr;
+char *inputJson = nullptr;
 char serialLine[224];
 size_t serialLength = 0;
 bool started = false, reconnect = false, buttonUsed = false;
+uint32_t setupStartedAt = 0;
+bool setupUsingResume = false;
 bool inputOpen = false, outputSeen = false;
 bool sawInput = false, toolUsed = false;
 uint8_t resampleCount = 0;
@@ -295,6 +325,12 @@ void playAudio(const char *data)
     return;
   if (!outputSeen)
   {
+#ifdef MOON_VISION
+    const uint32_t asked = sceneRequestedAt;
+    if (asked && millis() - asked < REPLY_TIMEOUT && !userAudioSentAt)
+      cameraSpeech = cameraRequest;
+    cameraRequest = 0;
+#endif
     outputSeen = true;
     outputComplete = false;
     replyInProgress = true;
@@ -331,15 +367,23 @@ void handleMessage(uint8_t *payload, size_t length)
     return;
   if (message["setupComplete"].is<JsonObject>())
   {
+    setupStartedAt = 0;
+    setupUsingResume = false;
     ready = true;
     status = "LIVE DANG NGHE";
-    Serial.printf("[LIVE] ready, heap=%u, largest=%u, psram=%u\n", ESP.getFreeHeap(),
-                  heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), ESP.getFreePsram());
+    Serial.printf("[LIVE] ready, heap=%lu, largest=%zu, psram=%lu\n",
+                  static_cast<unsigned long>(ESP.getFreeHeap()), heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  static_cast<unsigned long>(ESP.getFreePsram()));
   }
-  if (const char *handle = message["sessionResumptionUpdate"]["newHandle"])
-    resumeHandle = handle;
+  const auto resumption = message["sessionResumptionUpdate"].as<JsonObjectConst>();
+  if (resumption["resumable"] | false)
+    if (const char *handle = resumption["newHandle"]; handle && *handle)
+      resumeHandle = handle;
   if (message["goAway"].is<JsonObject>())
+  {
+    Serial.println("[LIVE] Gemini requested session rotation");
     reconnect = true;
+  }
   if (message["error"].is<JsonObject>())
     Serial.printf("[LIVE] API code %d\n", message["error"]["code"] | 0);
 
@@ -389,6 +433,9 @@ void handleMessage(uint8_t *payload, size_t length)
   {
     outputComplete = true;
     replyInProgress = false;
+#ifdef MOON_VISION
+    sceneRequestedAt = 0;
+#endif
   }
   if (content["turnComplete"] | false)
   {
@@ -403,7 +450,7 @@ void handleMessage(uint8_t *payload, size_t length)
 
 void sendSetup()
 {
-  JsonDocument message;
+  JsonDocument message(&jsonInPsram);
   auto setup = message["setup"].to<JsonObject>();
   setup["model"] = MODEL;
   setup["generationConfig"]["responseModalities"].add("AUDIO");
@@ -412,7 +459,8 @@ void sendSetup()
   setup["inputAudioTranscription"].to<JsonObject>();
   setup["outputAudioTranscription"].to<JsonObject>();
   auto resumption = setup["sessionResumption"].to<JsonObject>();
-  if (resumeHandle.length())
+  setupUsingResume = resumeHandle.length() != 0;
+  if (setupUsingResume)
     resumption["handle"] = resumeHandle;
   setup["contextWindowCompression"]["slidingWindow"].to<JsonObject>();
   setup["realtimeInputConfig"]["automaticActivityDetection"]["silenceDurationMs"] = 400;
@@ -429,7 +477,13 @@ void sendSetup()
     action["enum"].add(option.name);
   String wire;
   serializeJson(message, wire);
-  ws.sendTXT(wire);
+  setupStartedAt = millis();
+  Serial.printf("[LIVE] sending setup, resume=%d\n", setupUsingResume);
+  if (message.overflowed() || !ws.sendTXT(wire))
+  {
+    Serial.println("[LIVE] setup send failed");
+    reconnect = true;
+  }
 }
 
 void socketEvent(WStype_t event, uint8_t *payload, size_t length)
@@ -440,20 +494,38 @@ void socketEvent(WStype_t event, uint8_t *payload, size_t length)
     sendSetup();
     break;
   case WStype_DISCONNECTED:
+    if (setupUsingResume && !ready)
+    {
+      resumeHandle = "";
+      Serial.println("[LIVE] resume failed before setup completed; next attempt starts a fresh session");
+    }
+    setupStartedAt = 0;
+    setupUsingResume = false;
     ready = false;
     replyInProgress = false;
     outputComplete = true;
     capturing = false;
     inputOpen = outputSeen = false;
+#ifdef MOON_VISION
+    sceneRequestedAt = 0;
+    scenePolicy.restartObservation();
+    cameraRequest = 0;
+    cameraSpeech = 0;
+#endif
     if (micBuffer)
       xStreamBufferReset(micBuffer);
     armed = false;
     sawInput = toolUsed = false;
     userAudioSentAt = 0;
     speechAt = 0;
+    resampleCount = 0;
     stopMotion();
     status = "DANG NOI LAI LIVE";
-    Serial.println("[LIVE] WebSocket disconnected");
+    if (payload && length)
+      Serial.printf("[LIVE] WebSocket disconnected: %.*s\n", static_cast<int>(min(length, size_t(90))),
+                    reinterpret_cast<const char *>(payload));
+    else
+      Serial.println("[LIVE] WebSocket disconnected");
     break;
   case WStype_TEXT:
   case WStype_BIN:
@@ -514,19 +586,116 @@ void checkSerial()
     }
     else if (!strcmp(serialLine, "live status"))
     {
-      Serial.printf("[STATUS] wifi=%d wifiStatus=%d rssi=%d ready=%d capture=%lu up=%lu down=%lu dropped=%lu writes=%lu starves=%lu micDrop=%lu peak=%d heap=%u psram=%u armed=%d body=%d\n",
+      Serial.printf("[STATUS] wifi=%d wifiStatus=%d rssi=%d ready=%d capture=%lu up=%lu down=%lu dropped=%lu writes=%lu starves=%lu micDrop=%lu peak=%d heap=%lu psram=%lu armed=%d body=%d\n",
                     WiFi.status() == WL_CONNECTED, WiFi.status(), WiFi.RSSI(), ready.load(), (unsigned long)micReads.load(),
                     (unsigned long)uploaded, (unsigned long)received, (unsigned long)droppedOutput,
                     (unsigned long)speakerWrites.load(), (unsigned long)speakerStarves.load(),
                     (unsigned long)micDropped.load(), micPeak.exchange(0),
-                    ESP.getFreeHeap(), ESP.getFreePsram(), armed.load(),
+                    static_cast<unsigned long>(ESP.getFreeHeap()), static_cast<unsigned long>(ESP.getFreePsram()), armed.load(),
                     bodyFresh(millis()));
       Serial.printf("[MOTOR STATUS] last=%s program=%s\n", lastMoveResult, moonDrive::resultName(motion.result()));
+#ifdef MOON_VISION
+#if defined(CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER) && !CONFIG_FREERTOS_SMP
+      Serial.printf("[PERF] uptime_us=%llu cpu0_idle_us=%lu cpu1_idle_us=%lu heap_total=%lu heap_min=%lu heap_largest=%lu psram_total=%lu\n",
+                    static_cast<unsigned long long>(esp_timer_get_time()),
+                    static_cast<unsigned long>(ulTaskGetIdleRunTimeCounterForCore(0)),
+                    static_cast<unsigned long>(ulTaskGetIdleRunTimeCounterForCore(1)),
+                    static_cast<unsigned long>(ESP.getHeapSize()), static_cast<unsigned long>(ESP.getMinFreeHeap()),
+                    static_cast<unsigned long>(ESP.getMaxAllocHeap()), static_cast<unsigned long>(ESP.getPsramSize()));
+#endif
+      moonVision::logStatus();
+      moonView::logStatus();
+      moonView::printAddress();
+#endif
       if (lastQuestion.length()) Serial.printf("[INPUT] %s\n", lastQuestion.c_str());
       if (lastAnswer.length()) Serial.printf("[OUTPUT] %s\n", lastAnswer.c_str());
     }
+#ifdef MOON_VISION
+    else if ((!strcmp(serialLine, "live detector fast") || !strcmp(serialLine, "live detector pico")) &&
+             !armed && !motion.active())
+    {
+      const bool pico = !strcmp(serialLine, "live detector pico");
+      if (pico == picoFaceDetector)
+        Serial.println("[VISION] requested detector already active");
+      else if (preferences.putBool(FaceDetectorKey, pico))
+        ESP.restart();
+    }
+    else if (!strncmp(serialLine, "live emotion key ", 17))
+    {
+      const char *key = serialLine + 17;
+      if (moonEmotion::setKey(key) && preferences.putString("emotion-key", key) == 32)
+        Serial.println("[VISION] laptop emotion paired");
+    }
+    else if (!strcmp(serialLine, "live emotion local"))
+    {
+      moonEmotion::setKey("");
+      preferences.remove("emotion-key");
+      Serial.println("[VISION] local emotion selected");
+    }
+    else if (cameraOnly &&
+             (!strcmp(serialLine, "live camera test 240") || !strcmp(serialLine, "live camera test 320")))
+    {
+      const auto test = !strcmp(serialLine, "live camera test 240") ? CameraTest::Square : CameraTest::Qvga;
+      if (preferences.putUChar(CameraTestKey, static_cast<uint8_t>(test)) == 1)
+      {
+        Serial.println("[CAM CONFIG] restarting in camera test mode");
+        ESP.restart();
+      }
+      else
+        Serial.println("[CAM CONFIG] could not save camera test mode");
+    }
+    else if (!strcmp(serialLine, "live camera only") || !strcmp(serialLine, "live camera normal") ||
+             !strcmp(serialLine, "live camera normal 240"))
+    {
+      const bool isolated = !strcmp(serialLine, "live camera only");
+      const bool testSquareWithModels = !strcmp(serialLine, "live camera normal 240");
+      if (!isolated && cameraTest == CameraTest::Square && !testSquareWithModels)
+      {
+        Serial.println("[CAM CONFIG] restarting at the normal camera resolution");
+        ESP.restart();
+      }
+      if (cameraOnly.exchange(isolated) != isolated)
+      {
+        moonVision::setDetectionEnabled(!isolated);
+        scenePolicy.restartObservation();
+        if (isolated)
+        {
+          moonVision::setEnabled(true);
+          armed = false;
+          stopMotion();
+          if (started)
+          {
+            ws.disconnect();
+            body.stop();
+            bodyIP = IPAddress();
+          }
+          started = ready = false;
+          reconnect = false;
+        }
+      }
+      Serial.printf("[VISION] camera-only=%d\n", isolated);
+    }
+    else if (!strcmp(serialLine, "live camera probe") && cameraOnly)
+      moonView::requestCaptureProbe();
+    else if (!strcmp(serialLine, "live vision on") || !strcmp(serialLine, "live vision off"))
+    {
+      const bool enabled = !strcmp(serialLine, "live vision on");
+      moonVision::setEnabled(enabled);
+      scenePolicy.restartObservation();
+      Serial.printf("[VISION] %s\n", enabled ? "enabled" : "disabled");
+    }
+    else if (!cameraOnly && (!strcmp(serialLine, "live detect on") || !strcmp(serialLine, "live detect off")))
+    {
+      const bool enabled = !strcmp(serialLine, "live detect on");
+      moonVision::setDetectionEnabled(enabled);
+      scenePolicy.restartObservation();
+      Serial.printf("[VISION] detection %s\n", enabled ? "enabled" : "paused");
+    }
+#endif
     else if (!strcmp(serialLine, "live test") && ready)
       ws.sendTXT("{\"realtimeInput\":{\"text\":\"Nói một câu chào ngắn để kiểm tra loa.\"}}");
+    else if (!strcmp(serialLine, "live reconnect") && ready && !armed && !motion.active())
+      reconnect = true;
     else if (!strcmp(serialLine, "live tone") && !speakerActive(millis()))
     {
       constexpr size_t samples = 9600;
@@ -564,8 +733,55 @@ void checkSerial()
 
 namespace moonLive
 {
+#ifdef MOON_VISION
+bool visionIdle()
+{
+  const uint32_t now = millis();
+  const uint32_t speech = speechAt;
+  const uint32_t scene = sceneRequestedAt;
+  return (ready || now >= 12000) && !capturing && !exploring && !speakerActive(now) &&
+         (!speech || now - speech >= 2000) && (!scene || now - scene >= REPLY_TIMEOUT);
+}
+
+bool previewIdle()
+{
+  return !capturing && !speakerActive(millis());
+}
+
+bool cameraOnlyMode()
+{
+  return cameraOnly.load();
+}
+
+bool squareCameraTest()
+{
+  return cameraTest == CameraTest::Square;
+}
+
+bool usePicoFaceDetector()
+{
+  return picoFaceDetector;
+}
+
+const char *viewState()
+{
+  if (cameraOnly) return "camera";
+  if (!ready) return "connecting";
+  if (playbackRunning) return "speaking";
+  if (replyInProgress) return "preparing";
+  if (capturing) return "hearing";
+  return "listening";
+}
+#endif
+
 void begin(StreamBufferHandle_t speaker, const char *ssid, const char *password)
 {
+#ifdef MOON_VISION
+  // Preserve internal blocks for mbedTLS and drivers. Allocations with an
+  // explicit capability (including I2S/DMA) retain that capability.
+  if (psramFound())
+    heap_caps_malloc_extmem_enable(1024);
+#endif
   wifiSsid = ssid;
   wifiPassword = password;
   speakerBuffer = speaker;
@@ -575,12 +791,29 @@ void begin(StreamBufferHandle_t speaker, const char *ssid, const char *password)
     micBuffer = xStreamBufferCreateStatic(MIC_QUEUE_BYTES + 1, 1, micStorage, &micControl);
   decoded = static_cast<uint8_t *>(ps_malloc(DECODE_BYTES));
   resampled = static_cast<int16_t *>(ps_malloc(DECODE_BYTES));
-  if (!micBuffer || !speakerBuffer || !decoded || !resampled)
+  inputSamples = static_cast<uint8_t *>(ps_malloc(MIC_BYTES));
+  inputJson = static_cast<char *>(ps_malloc(INPUT_JSON_BYTES));
+  if (!micBuffer || !speakerBuffer || !decoded || !resampled || !inputSamples || !inputJson)
   {
     status = "LOI BO DEM AUDIO";
     return;
   }
   preferences.begin("moon-live", false);
+#ifdef MOON_VISION
+  picoFaceDetector = preferences.getBool(FaceDetectorKey, false);
+#endif
+#ifdef MOON_VISION
+  moonEmotion::setKey(preferences.getString("emotion-key", "").c_str());
+  const auto test = static_cast<CameraTest>(preferences.getUChar(CameraTestKey, 0));
+  if (test == CameraTest::Qvga || test == CameraTest::Square)
+  {
+    preferences.remove(CameraTestKey);
+    cameraTest = test;
+    cameraOnly = true;
+    moonVision::setDetectionEnabled(false);
+    Serial.println("[VISION] camera-only=1");
+  }
+#endif
   wifiSsid = ssid;
   wifiPassword = password;
   WifiSettings saved{};
@@ -599,7 +832,12 @@ void begin(StreamBufferHandle_t speaker, const char *ssid, const char *password)
   ws.onEvent(socketEvent);
   ws.setReconnectInterval(2500);
   ws.enableHeartbeat(20000, 6000, 3);
-  if (xTaskCreatePinnedToCore(networkTask, "gemini-live", 16384, nullptr, 2, nullptr, 1) != pdPASS)
+#ifdef MOON_VISION
+  constexpr BaseType_t networkCore = 0;
+#else
+  constexpr BaseType_t networkCore = 1;
+#endif
+  if (xTaskCreatePinnedToCore(networkTask, "gemini-live", 16384, nullptr, 2, nullptr, networkCore) != pdPASS)
     status = "LOI TAC VU LIVE";
 }
 
@@ -607,6 +845,10 @@ void speakerPlayed()
 {
   lastSpeaker = millis();
   ++speakerWrites;
+#ifdef MOON_VISION
+  if (const auto event = cameraSpeech.exchange(0))
+    moonView::announce(static_cast<moonVision::Prompt>(event & 255), event >> 8);
+#endif
 }
 
 bool allowPlayback()
@@ -679,6 +921,12 @@ void mic(const int16_t *samples, size_t count, bool playing)
   micPeak = max(micPeak.load(), peak);
   const float level = float(change) / count;
   const bool active = capturing;
+#ifdef MOON_VISION
+  // Learn the low-amplitude background even if it held the VAD open at boot.
+  // Speech with larger excursions follows the original pre-roll and gain path.
+  if (peak < 700)
+    noise += (level - noise) * 0.035f;
+#endif
   const bool voiced = level > (active ? max(9.0f, noise * 1.35f + 2.0f)
                                      : max(12.0f, noise * 1.9f + 3.0f));
   recentVoice = ((recentVoice << 1) | unsigned(voiced)) & 15;
@@ -732,6 +980,10 @@ void mic(const int16_t *samples, size_t count, bool playing)
 void display()
 {
   const uint32_t now = millis();
+#ifdef MOON_VISION
+  const auto target = moonVision::gaze(now);
+  faceSetGaze(target.x, target.y, target.tracked);
+#endif
   if (digitalRead(ARM_BUTTON) == LOW)
   {
     if (!buttonDown) buttonDown = now;
@@ -747,13 +999,29 @@ void display()
     buttonUsed = false;
   }
   const bool playing = playbackRunning;
+  const char *expression = playing ? "speaking" : "idle";
+#ifdef MOON_VISION
+  using Emotion = moonVision::Emotion;
+  switch (moonVision::displayEmotion(now))
+  {
+  case Emotion::Neutral: expression = "neutral"; break;
+  case Emotion::Happy: expression = "happy"; break;
+  case Emotion::Surprised: expression = "surprised"; break;
+  case Emotion::Sad: expression = "sad"; break;
+  case Emotion::Angry: expression = "angry"; break;
+  case Emotion::Disgusted:
+  case Emotion::Contempt: expression = "disgusted"; break;
+  case Emotion::Fearful: expression = "fearful"; break;
+  case Emotion::Unknown: break;
+  }
+#endif
+  faceSetExpression(expression);
   const char *caption = playing ? "MOON DANG NOI" :
       speakerActive(now) ? "DANG CHUAN BI NOI" : exploring ? "DANG KHAM PHA" :
       ready && armed ? "LIVE - BANH DA MO" : status.load();
   static const char *previous = nullptr;
   if (caption != previous)
   {
-    faceSetExpression(playing ? "speaking" : "idle");
     faceSetCaption(caption);
     previous = caption;
   }
@@ -762,6 +1030,46 @@ void display()
 
 namespace
 {
+#ifdef MOON_VISION
+void serviceVision(uint32_t now)
+{
+  moonVision::Observation observed{};
+  if (!moonVision::takeObservation(observed))
+    return;
+  scenePolicy.observe(observed);
+  if (!ready || inputOpen || motion.active() || !moonLive::visionIdle())
+    return;
+  now = millis();
+  const auto prompt = scenePolicy.pending(now);
+  using Prompt = moonVision::Prompt;
+  const char *line = nullptr;
+  switch (prompt)
+  {
+  case Prompt::Happy: line = "Có chuyện gì vui thế? Kể Moon nghe với!"; break;
+  case Prompt::Surprised: line = "Ồ, có gì bất ngờ vậy?"; break;
+  case Prompt::Sad: line = "Bạn muốn kể Moon nghe một chút không?"; break;
+  case Prompt::Angry: line = "Bạn muốn Moon giúp gì lúc này không?"; break;
+  case Prompt::Fearful: line = "Bạn ổn chứ? Moon ở đây nếu bạn cần."; break;
+  case Prompt::None: return;
+  }
+
+  JsonDocument message;
+  message["realtimeInput"]["text"] = String("CAMERA_EVENT: ") + line;
+  String wire;
+  serializeJson(message, wire);
+  // A camera observation cannot authorize a motor action from an earlier turn.
+  userAudioSentAt = 0;
+  if (ws.sendTXT(wire))
+  {
+    sceneRequestedAt = now;
+    cameraRequest = (uint16_t(scenePolicy.faces()) << 8) | static_cast<uint8_t>(prompt);
+    scenePolicy.spoken(prompt, now);
+    Serial.printf("[VISION EVENT] faces=%u prompt=%u\n", static_cast<unsigned>(scenePolicy.faces()),
+                  static_cast<unsigned>(prompt));
+  }
+}
+#endif
+
 void networkTick()
 {
   checkSerial();
@@ -789,6 +1097,10 @@ void networkTick()
       Serial.println("[WIFI] connecting");
     }
   }
+#ifdef MOON_VISION
+  else if (cameraOnly)
+    status = "CHI XEM CAMERA";
+#endif
   else if (!keyHeader.length())
     status = "CHO CAU HINH LIVE";
   else if (time(nullptr) < 1700000000)
@@ -810,11 +1122,19 @@ void networkTick()
       ws.setExtraHeaders(keyHeader.c_str());
       ws.beginSslWithCA(HOST, 443, PATH, GOOGLE_ROOTS, "");
       status = "DANG NOI GEMINI";
+#ifdef MOON_VISION
+      moonView::printAddress();
+#endif
       Serial.println("[LIVE] connecting directly to Gemini");
     }
     if (started)
     {
       ws.loop();
+      if (setupStartedAt && !ready && millis() - setupStartedAt >= SETUP_TIMEOUT)
+      {
+        Serial.println("[LIVE] setup deadline exceeded");
+        reconnect = true;
+      }
       if (replyInProgress && millis() - lastOutputPacketAt > REPLY_TIMEOUT)
       {
         Serial.println("[LIVE] reply timeout; releasing buffered audio");
@@ -842,7 +1162,7 @@ void networkTick()
         memcpy(inputJson, prefix, sizeof(prefix) - 1);
         size_t encoded = 0;
         if (!mbedtls_base64_encode(reinterpret_cast<uint8_t *>(inputJson) + sizeof(prefix) - 1,
-                                  sizeof(inputJson) - sizeof(prefix) - 6, &encoded, inputSamples, n))
+                                  INPUT_JSON_BYTES - sizeof(prefix) - 6, &encoded, inputSamples, n))
         {
           memcpy(inputJson + sizeof(prefix) - 1 + encoded, "\"}}}", 4);
           if (ws.sendTXT(reinterpret_cast<uint8_t *>(inputJson), sizeof(prefix) - 1 + encoded + 4))
@@ -853,6 +1173,9 @@ void networkTick()
           }
         }
       }
+#ifdef MOON_VISION
+      serviceVision(millis());
+#endif
     }
   }
 }

@@ -19,6 +19,9 @@ giữ phiên qua nhiều lượt. Bo tạm ngừng gửi mic trong lúc loa phá
 phát để giảm thời gian chờ. Khi luồng tải chậm, bo đợi đệm thêm để tránh ngắt
 tiếng. Camera tắt trong chế độ này.
 
+Bản thử nghiệm [standalone-vision](vision/README.md) bổ sung phát hiện khuôn mặt
+và nhận diện biểu cảm FER+ ngay trên bo đầu.
+
 Bánh mặc định khóa. Khi bo thân đã có nguồn riêng, cùng Wi-Fi và robot ở sàn
 trống, giữ **BOOT** trên bo đầu khoảng 1,2 giây sau khi máy đã khởi động để mở
 khóa. Giữ BOOT lần nữa để dừng và khóa bánh. Nói “dừng lại” hoặc “đứng yên”
