@@ -1,0 +1,9 @@
+/.pio/
+/build/
+/managed_components/
+/sdkconfig
+/sdkconfig.*
+!/sdkconfig.defaults
+/models/*.espdl
+/models/*.info
+/models/*.json

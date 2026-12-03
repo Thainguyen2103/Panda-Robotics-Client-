@@ -225,6 +225,8 @@ class Body:
         self.mode = "stop"  # "stop" | "run" | "back" | "left" | "right"
         self.run_since = 0.0
         self.hold_until = None  # kieu tay cam: qua moc nay ma khong duoc goi lai -> dung
+        self._drive_lock = threading.RLock()
+        self._pulse_speed = None
         self.dist = None        # cm, None = chua co so lieu, -1 = khong co vat trong tam
         self.blocked = False
         self.wheels = (0, 0)
@@ -249,6 +251,10 @@ class Body:
         return time.time() - self.last_status < 2.5
 
     @property
+    def fresh(self):
+        return time.time() - self.last_status < 0.5
+
+    @property
     def running(self):
         """Tuong thich code cu: True neu dang chay o BAT KY che do nao (thang/trai/phai)."""
         return self.mode != "stop"
@@ -259,11 +265,23 @@ class Body:
             return False
         if self.safety and self.blocked and mode in FORWARD_MODES:
             return False
-        if mode != self.mode:
-            self.run_since = time.time()
-        self.mode = mode
-        self.hold_until = time.time() + 0.5 if hold else None
+        with self._drive_lock:
+            if mode != self.mode:
+                self.run_since = time.time()
+            self.mode = mode
+            self._pulse_speed = None
+            self.hold_until = time.time() + 0.5 if hold else None
         return True
+
+    def pulse(self, mode, duration, speed):
+        with self._drive_lock:
+            if not self.fresh or not self._start(mode):
+                return False
+            self.run_since = time.time()
+            self.hold_until = self.run_since + duration
+            self._pulse_speed = speed
+            self._cur_mode = "stop"
+            return True
 
     def drive(self, mode, hold=False):
         """mode: "run" | "back" | "left" | "right" | "stop". Tra False neu bi vat can chan."""
@@ -286,8 +304,10 @@ class Body:
 
     def stop(self):
         """Phanh: firmware body-test nhan toc do 0 -> phanh that (noi tat motor), banh dung ngay."""
-        self.mode = "stop"
-        self.hold_until = None
+        with self._drive_lock:
+            self.mode = "stop"
+            self.hold_until = None
+            self._pulse_speed = None
 
     def faster(self, step=SPEED_STEP):
         """Tang (step > 0) / giam (step < 0) toc do. Dang chay thi ap dung ngay."""
@@ -325,31 +345,32 @@ class Body:
                 f" | toc do {self.speed} | lech: {self.trim_text()}"
                 + (f" | song {self.rssi}dBm" if self.rssi is not None and isinstance(self.link, WifiLink) else ""))
 
+    def _send_motor(self):
+        with self._drive_lock:
+            now = time.time()
+            if (now - self.run_since > self.max_run_sec
+                    or (self.hold_until is not None and now >= self.hold_until)
+                    or (self._pulse_speed is not None and not self.fresh)):
+                self.stop()
+            mode = self.mode
+            speed = self.speed if self._pulse_speed is None else self._pulse_speed
+            if mode == "stop":
+                self._cur = 0
+            elif mode_group(mode) != mode_group(self._cur_mode):
+                self._cur = min(speed, self.ramp_start)
+            else:
+                self._cur = min(speed, self._cur + self.ramp_step)
+            self._cur_mode = mode
+            left, right = wheel_speeds(mode, self._cur, self.trim)
+            self.link.send(f"m {left} {right}\n")
+
     def _loop(self):
         while not self.stop_flag:
             now = time.time()
             # (gui lenh 25 lan/giay thay vi 20: WiFi rot 1-2 goi lien tiep van con du lenh trong
             #  0,5 giay ma board cho, xe khong khung giua duong)
-            if self.mode != "stop" and now - self.run_since > self.max_run_sec:
-                self.stop()  # chay qua lau -> tu dung (tranh xe lao khoi ban)
-            if self.hold_until is not None and now > self.hold_until:
-                self.stop()  # tay cam: nut da tha / dien thoai mat mang -> dung
-            # Tang toc dan nhu xe that: doi huong (hoac vua xuat phat) thi bat dau cham, roi
-            # nhanh dan toi toc do dat. Bot giat, banh khong truot, 2 banh deu nhau hon.
-            # Giam toc do (phim R) thi ap dung ngay.
-            mode = self.mode
-            if mode == "stop":
-                self._cur = 0
-            elif mode_group(mode) != mode_group(self._cur_mode):
-                # vua xuat phat / doi huong chay (tien <-> lui <-> xoay) -> tang toc lai tu dau.
-                # Doi trong cung nhom (dang tien them re trai) thi giu nguyen toc do, xe khong khung.
-                self._cur = min(self.speed, self.ramp_start)
-            else:
-                self._cur = min(self.speed, self._cur + self.ramp_step)
-            self._cur_mode = mode
-            left, right = wheel_speeds(mode, self._cur, self.trim)
             try:
-                self.link.send(f"m {left} {right}\n")
+                self._send_motor()
                 # Bat/tat luat vat can: gui lai moi giay (UDP co the rot goi; board khoi dong lai
                 # thi tu ve BAT). Firmware cu khong hieu lenh nay -> bo qua, khong sao.
                 if now - self._last_safe_sent > 1.0:
@@ -377,7 +398,7 @@ class Body:
                     # In ra khoang cach luc bi chan: so lon (vd 300cm) ma van chan = nhieu motor,
                     # khong phai vat that.
                     print(f"[THAN] board bao VAT CAN, HC-SR04 dang do {self.dist:.0f}cm, banh {self.wheels}")
-                    self.mode = "stop"
+                    self.stop()
                     if self.on_obstacle:
                         threading.Thread(target=self.on_obstacle, daemon=True).start()
             self._check_link()
@@ -434,7 +455,7 @@ class Body:
     def close(self):
         # (truoc day co "self.running = False" o day: running la @property chi doc -> nem
         #  AttributeError, nen lenh dung "m 0 0" luc thoat khong bao gio duoc gui)
-        self.mode = "stop"
+        self.stop()
         self.stop_flag = True
         time.sleep(0.1)
         try:

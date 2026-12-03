@@ -1,12 +1,19 @@
+#include <atomic>
 #include <Arduino.h>
 #include <ArduinoOTA.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <driver/i2s.h>
 #include <freertos/stream_buffer.h>
+#include <lwip/sockets.h>
 #include <esp_system.h> // esp_reset_reason(): vì sao board vừa khởi động lại
 #include "esp_camera.h"
 #include "face.h"
+#include "standalone_live.h"
+#ifdef MOON_VISION
+#include "camera_vision.h"
+#include "vision_view.h"
+#endif
 
 // Tên + mật khẩu WiFi (file riêng, không đưa lên git — giống body-test). Chưa có file thì
 // chép wifi_secrets.example.h thành wifi_secrets.h rồi điền. Để trống = chỉ chạy qua dây USB.
@@ -99,7 +106,7 @@ static bool ampReady = false;
 // Mic: micEnabled do laptop bật/tắt bằng lệnh "mic on"/"mic off" (SPACE trong head_demo.py).
 // Mặc định TẮT: không gửi tiếng mic lên khi không ai hỏi, đỡ chiếm băng thông dây USB
 // (camera đã chiếm ~200KB/giây trong tổng ~400KB/giây của dây 4Mbaud).
-static bool micEnabled = false;
+static std::atomic<bool> micEnabled{false};
 static bool micReady = false;
 
 // ---- WiFi ----
@@ -108,6 +115,7 @@ const uint16_t HEAD_BEACON_PORT = 4212; // laptop nghe "PANDA-HEAD" ở đây (t
 static WiFiServer server(HEAD_TCP_PORT);
 static WiFiClient client;         // laptop đang nối qua WiFi
 static volatile bool clientOn = false;
+static sockaddr_in micDestination{}; // protected by serialLock
 
 // Lý do lần khởi động gần nhất, phát kèm tín hiệu "PANDA-HEAD" để laptop in ra.
 // BROWNOUT = sụt áp (motor thân / loa to kéo tụt đường 5V chung) → phải sửa NGUỒN.
@@ -142,6 +150,8 @@ static volatile bool otaBusy = false; // đang nạp code qua WiFi → tạm ng�
 // mới bật camera. Không tắt camera lại khi laptop đi (tắt/bật camera giữa chừng dễ crash —
 // xem chú thích WIFI_CAM_FPS); muốn tắt hẳn thì tắt/bật lại nguồn robot.
 static bool camStarted = false;
+static std::atomic<bool> cameraStreaming{true};
+static std::atomic<bool> cameraSpeechPriority{false};
 static bool camFailed = false;
 static WiFiUDP beacon;
 
@@ -175,7 +185,7 @@ static void logLine(const String &text)
   xSemaphoreGive(serialLock);
 }
 
-static bool setupCamera()
+static bool setupCamera(bool wifi)
 {
   camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
@@ -197,16 +207,33 @@ static bool setupCamera()
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 24000000;
+#ifdef MOON_VISION
+  config.pixel_format = PIXFORMAT_RGB565;
+  config.grab_mode = CAMERA_GRAB_LATEST;
+  config.frame_size = moonLive::squareCameraTest() ? FRAMESIZE_240X240 : FRAMESIZE_QVGA;
+  config.fb_count = 2;
+#else
   config.pixel_format = PIXFORMAT_JPEG;
   config.grab_mode = CAMERA_GRAB_LATEST;
-  config.frame_size = FRAMESIZE_VGA;
-  // 12 (trước 10): ảnh nhẹ hơn ~20% cho WiFi, mắt thường gần như không thấy khác.
-  // Số càng LỚN ảnh càng nén mạnh / càng nhẹ.
-  config.jpeg_quality = 12;
+  // Use smaller frames on Wi-Fi so a JPEG cannot block the audio stream for long.
+  // Choose the format at boot because reconfiguring a live capture has crashed this board.
+  config.frame_size = wifi ? FRAMESIZE_QVGA : FRAMESIZE_VGA;
+  config.jpeg_quality = wifi ? 20 : 12;
   config.fb_count = 2;
+#endif
   config.fb_location = CAMERA_FB_IN_PSRAM;
 
-  if (esp_camera_init(&config) != ESP_OK)
+  auto cameraError = esp_camera_init(&config);
+#ifdef MOON_VISION
+  if (cameraError != ESP_OK)
+  {
+    Serial.printf("[CAM CONFIG] continuous capture failed: %s\n", esp_err_to_name(cameraError));
+    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+    config.fb_count = 1;
+    cameraError = esp_camera_init(&config);
+  }
+#endif
+  if (cameraError != ESP_OK)
   {
     return false;
   }
@@ -217,6 +244,12 @@ static bool setupCamera()
   s->set_bpc(s, 1);
   s->set_wpc(s, 1);
   s->set_raw_gma(s, 1);
+#ifdef MOON_VISION
+  const auto &size = resolution[s->status.framesize];
+  Serial.printf("[CAM CONFIG] pid=%04x width=%u height=%u buffers=%u xclk=%d psram_dma=%d\n",
+                unsigned(s->id.PID), unsigned(size.width), unsigned(size.height), unsigned(config.fb_count),
+                config.xclk_freq_hz, esp_camera_get_psram_mode());
+#endif
   return true;
 }
 
@@ -283,27 +316,27 @@ static bool setupMic()
          i2s_set_pin(I2S_NUM_0, &pins) == ESP_OK;
 }
 
-// Qua WiFi: tối đa WIFI_CAM_FPS ảnh/giây. Gửi hết tốc lực (~13 ảnh × ~40KB = ~500KB/giây) thì
-// hotspot laptop nghẽn, đi xa 1 chút là ảnh giật / mất kết nối, lệnh mặt + âm thanh tới trễ.
-// Qua dây USB vẫn chạy hết tốc lực như cũ.
-// (25/11 đã thử đổi độ nén lúc đang chạy bằng set_quality() khi laptop nối WiFi → board CRASH
-//  (PANIC) đúng lúc nối, khởi động lại liên tục → đã bỏ. Độ nén chỉ đặt 1 lần lúc khởi động.)
-const uint32_t WIFI_CAM_FPS = 10;
+const uint32_t WIFI_CAM_INTERVAL_MS = 200;
+const uint32_t WIFI_MIC_CAM_INTERVAL_MS = 330;
+const uint32_t WIFI_SPEECH_CAM_INTERVAL_MS = 500;
 
 static void cameraTask(void *)
 {
   uint32_t lastFrameMs = 0;
   for (;;)
   {
-    if (otaBusy)
+    if (otaBusy || !cameraStreaming.load())
     {
       vTaskDelay(pdMS_TO_TICKS(100));
       continue;
     }
-    uint32_t since = millis() - lastFrameMs;
-    if (clientOn && since < 1000 / WIFI_CAM_FPS)
+    const uint32_t since = millis() - lastFrameMs;
+    const uint32_t interval = cameraSpeechPriority.load() ? WIFI_SPEECH_CAM_INTERVAL_MS :
+                              micEnabled.load() ? WIFI_MIC_CAM_INTERVAL_MS : WIFI_CAM_INTERVAL_MS;
+    const bool wifi = clientOn;
+    if (wifi && since < interval)
     {
-      vTaskDelay(pdMS_TO_TICKS(1000 / WIFI_CAM_FPS - since));
+      vTaskDelay(pdMS_TO_TICKS(min(interval - since, (uint32_t)20)));
       continue;
     }
     lastFrameMs = millis();
@@ -314,7 +347,11 @@ static void cameraTask(void *)
       continue;
     }
     uint32_t len = fb->len;
-    xSemaphoreTake(serialLock, portMAX_DELAY);
+    if (!xSemaphoreTake(serialLock, wifi ? 0 : portMAX_DELAY))
+    {
+      esp_camera_fb_return(fb);
+      continue;
+    }
     sendOut(FRAME_MAGIC, 4);
     sendOut((const uint8_t *)&len, 4);
     sendOut(fb->buf, fb->len);
@@ -328,7 +365,16 @@ static void cameraTask(void *)
 static void micTask(void *)
 {
   static int32_t raw[256];
-  static int16_t pcm[256];
+  struct MicFrame
+  {
+    uint8_t magic[4];
+    uint32_t length;
+    int16_t pcm[256];
+  };
+  static_assert(offsetof(MicFrame, pcm) == 8, "Mic frame header must remain 8 bytes");
+  static MicFrame frame;
+  int udpFd = -1;
+  uint32_t udpSequence = 0;
   for (;;)
   {
     if (!micReady || !micEnabled || otaBusy)
@@ -351,14 +397,39 @@ static void micTask(void *)
     // laptop đã tự chỉnh âm lượng (tools/mic_clean.py), tính bằng số thực nên không tràn được.
     for (int i = 0; i < samples; i++)
     {
-      pcm[i] = (int16_t)(raw[i] >> 16);
+      frame.pcm[i] = (int16_t)(raw[i] >> 16);
     }
-    uint32_t len = samples * 2;
+    frame.length = samples * sizeof(frame.pcm[0]);
+#ifdef MOON_STANDALONE
+    moonLive::mic(frame.pcm, samples, audioBuf && xStreamBufferBytesAvailable(audioBuf));
+#else
+    const auto frameLen = offsetof(MicFrame, pcm) + frame.length;
     xSemaphoreTake(serialLock, portMAX_DELAY);
-    sendOut(MIC_MAGIC, 4);
-    sendOut((const uint8_t *)&len, 4);
-    sendOut((const uint8_t *)pcm, len);
+    const sockaddr_in target = micDestination;
+    const bool useUdp = clientOn && target.sin_port;
+    if (!useUdp)
+    {
+      memcpy(frame.magic, MIC_MAGIC, sizeof(frame.magic));
+      sendOut(reinterpret_cast<const uint8_t *>(&frame), frameLen);
+    }
     xSemaphoreGive(serialLock);
+    if (useUdp)
+    {
+      if (udpFd < 0)
+      {
+        udpFd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+      }
+      if (udpFd >= 0)
+      {
+        // The datagram boundary gives the length. The header carries a
+        // sequence number so the receiver can skip stale or duplicate audio.
+        memcpy(frame.magic, "PNDU", sizeof(frame.magic));
+        frame.length = udpSequence++;
+        sendto(udpFd, &frame, frameLen, MSG_DONTWAIT,
+               reinterpret_cast<const sockaddr *>(&target), sizeof(target));
+      }
+    }
+#endif
   }
 }
 
@@ -369,6 +440,13 @@ static void audioTask(void *)
   static int16_t stereo[512];
   for (;;)
   {
+#ifdef MOON_STANDALONE
+    if (!moonLive::allowPlayback())
+    {
+      vTaskDelay(pdMS_TO_TICKS(5));
+      continue;
+    }
+#endif
     size_t n = xStreamBufferReceive(audioBuf, mono, sizeof(mono), pdMS_TO_TICKS(50));
     int samples = n / 2; // laptop luôn gửi số byte chẵn (mỗi mẫu 2 byte)
     if (samples == 0)
@@ -381,6 +459,9 @@ static void audioTask(void *)
       stereo[2 * i + 1] = mono[i];
     }
     size_t written = 0;
+#ifdef MOON_STANDALONE
+    moonLive::speakerPlayed();
+#endif
     i2s_write(I2S_NUM_1, stereo, samples * 4, &written, portMAX_DELAY);
   }
 }
@@ -453,9 +534,40 @@ static void readCommands(Stream &in, CmdParser &p)
       pcmLeft = strtoul(line + 4, nullptr, 10);
       continue;
     }
+    if (strncmp(line, "mic udp ", 8) == 0 && &p == &wifiParser)
+    {
+      char *end = nullptr;
+      const unsigned long port = strtoul(line + 8, &end, 10);
+      if (port && port <= 65535 && end != line + 8 && !*end)
+      {
+        xSemaphoreTake(serialLock, portMAX_DELAY);
+        if (clientOn)
+        {
+          micDestination.sin_family = AF_INET;
+          micDestination.sin_addr.s_addr = static_cast<uint32_t>(client.remoteIP());
+          micDestination.sin_port = htons(port);
+          micEnabled = true;
+        }
+        xSemaphoreGive(serialLock);
+      }
+      continue;
+    }
     if (strcmp(line, "mic on") == 0 || strcmp(line, "mic off") == 0)
     {
+      xSemaphoreTake(serialLock, portMAX_DELAY);
+      micDestination.sin_port = 0;
       micEnabled = (line[5] == 'n'); // "mic on"[5]='n', "mic off"[5]='f'
+      xSemaphoreGive(serialLock);
+      continue;
+    }
+    if (strcmp(line, "cam stream on") == 0 || strcmp(line, "cam stream off") == 0)
+    {
+      cameraStreaming.store(strcmp(line, "cam stream on") == 0);
+      continue;
+    }
+    if (strcmp(line, "cam speech on") == 0 || strcmp(line, "cam speech off") == 0)
+    {
+      cameraSpeechPriority.store(strcmp(line, "cam speech on") == 0);
       continue;
     }
     if (strcmp(line, "cam natural") == 0 || strcmp(line, "cam enhanced") == 0)
@@ -550,7 +662,8 @@ static void startCameraIfNeeded()
   }
   camStarted = true;
   WiFi.setSleep(false); // có laptop → WiFi chạy hết tốc lực cho ảnh đi đều
-  if (!setupCamera())
+  const bool wifi = clientOn;
+  if (!setupCamera(wifi))
   {
     camFailed = true;
     logLine("LOI: camera init that bai - cam lai cap FPC");
@@ -560,7 +673,7 @@ static void startCameraIfNeeded()
   }
   applyCameraPreset(false);
   xTaskCreatePinnedToCore(cameraTask, "camera", 8192, nullptr, 1, nullptr, 0);
-  logLine("Camera bat (co laptop noi vao)");
+  logLine(wifi ? "Camera bat: Wi-Fi QVGA" : "Camera bat: USB VGA");
 }
 
 // Giữ WiFi + kết nối với laptop. Gọi mỗi vòng loop(), không bao giờ đứng chờ lâu
@@ -613,7 +726,11 @@ static void serviceWifi()
     client.stop();
     client = incoming;
     clientOn = true;
+    micDestination.sin_port = 0;
+    micEnabled = false;
     xSemaphoreGive(serialLock);
+    cameraStreaming.store(true);
+    cameraSpeechPriority.store(false);
     wifiParser = CmdParser(); // bỏ lệnh đọc dở của kết nối cũ
     netLen = 0;               // + byte còn sót của kết nối cũ
     faceSetCaption("LAPTOP DA NOI WIFI");
@@ -632,6 +749,7 @@ static void serviceWifi()
     {
       client.stop(); // dừng 1 client đã dừng rồi cũng không sao
       clientOn = false;
+      micDestination.sin_port = 0;
     }
     xSemaphoreGive(serialLock);
   }
@@ -650,13 +768,27 @@ static void serviceWifi()
 
 void setup()
 {
+#ifdef MOON_STANDALONE
+  Serial.setRxBufferSize(512);
+  Serial.begin(115200);
+#else
   Serial.setTxBufferSize(32768);
   // Bộ đệm nhận lớn: âm thanh tới 32KB/giây, trong lúc loop() bận vẽ mặt (~30ms) vẫn
   // phải có chỗ chứa ~1KB tiếng mới về.
   Serial.setRxBufferSize(16384);
   Serial.begin(SERIAL_BAUD);
+#endif
   serialLock = xSemaphoreCreateMutex();
+#ifdef MOON_STANDALONE
+  static StaticStreamBuffer_t speakerControl;
+  const size_t speakerBytes = 256 * 1024;
+  auto *speakerStorage = static_cast<uint8_t *>(ps_malloc(speakerBytes + 1));
+  audioBuf = speakerStorage
+      ? xStreamBufferCreateStatic(speakerBytes + 1, 1, speakerStorage, &speakerControl)
+      : xStreamBufferCreate(32768, 1);
+#else
   audioBuf = xStreamBufferCreate(32768, 1);
+#endif
   bootReason = resetReasonText();
   delay(300);
 
@@ -664,8 +796,12 @@ void setup()
   {
     logLine("LOI: khong du RAM cho canvas mat");
   }
-  faceSetExpression("sleepy");
+  faceSetExpression("idle");
+#ifdef MOON_STANDALONE
+  faceSetCaption("GEMINI LIVE TREN BO");
+#else
   faceSetCaption("CHO LAPTOP (CAM TAT)");
+#endif
 
   if (strlen(WIFI_SSID) > 0)
   {
@@ -674,12 +810,17 @@ void setup()
     WiFi.mode(WIFI_STA);
     // Chưa có laptop: BẬT tiết kiệm điện WiFi (radio ngủ giữa các nhịp, ~30mA thay vì ~120mA).
     // Laptop nối vào thì startCameraIfNeeded() tắt đi cho ảnh đi đều, lệnh tới nhanh.
+#ifdef MOON_STANDALONE
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
+#else
     WiFi.setSleep(true);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
+#endif
   }
 
   ampReady = setupAmp();
-  if (ampReady)
+  if (ampReady && audioBuf)
   {
     xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 2, nullptr, 1);
   }
@@ -689,6 +830,13 @@ void setup()
   }
 
   micReady = setupMic();
+#ifdef MOON_STANDALONE
+  if (ampReady && micReady)
+  {
+    moonLive::begin(audioBuf, WIFI_SSID, WIFI_PASS);
+    micEnabled = true;
+  }
+#endif
   if (micReady)
   {
     xTaskCreatePinnedToCore(micTask, "mic", 4096, nullptr, 1, nullptr, 0);
@@ -705,13 +853,24 @@ void setup()
     camFailed = true;
     return;
   }
+#ifdef MOON_VISION
+  const bool visionReady = setupCamera(true) && moonVision::start();
+  moonView::setCameraActive(visionReady);
+  if (!moonView::start())
+    logLine("[VIEW] dashboard unavailable");
+  logLine(visionReady ? "[VISION] camera ready" : "[VISION] camera unavailable; voice still enabled");
+#else
   // Camera CHƯA bật ở đây — chỉ bật khi có laptop dùng tới (startCameraIfNeeded()).
   logLine(String("Man hinh OK, loa ") + (ampReady ? "OK" : "LOI") + ", mic " + (micReady ? "OK" : "LOI") +
           ". Camera bat khi laptop noi vao.");
+#endif
 }
 
 void loop()
 {
+#ifdef MOON_STANDALONE
+  moonLive::display();
+#else
   serviceWifi();
   // Có byte nào tới qua dây USB = head_demo đang chạy qua dây → cần camera.
   if (Serial.available())
@@ -720,6 +879,7 @@ void loop()
   }
   readCommands(Serial, usbParser);
   readWifi(); // (KHÔNG readCommands(client, ...) thẳng — xem readWifi())
+#endif
   faceTick();
   delay(1);
 }

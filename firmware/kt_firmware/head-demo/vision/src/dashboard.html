@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Góc nhìn của Moon</title>
+<style>
+  :root { --bg:#0c1215; --panel:#141d21; --line:#2a3a40; --text:#edf4ef; --muted:#a8b9b6; --accent:#83e0b0; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,sans-serif; }
+  main { max-width:1440px; margin:auto; padding:clamp(18px,4vw,58px); }
+  header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; margin-bottom:24px; }
+  h1 { font-size:clamp(27px,4vw,43px); letter-spacing:-.045em; line-height:1.15; margin:0; }
+  h2 { font-size:16px; font-weight:650; margin:0; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  .connection, button { border:1px solid var(--line); border-radius:999px; padding:7px 12px; font:inherit; font-size:14px; }
+  .connection { color:var(--muted); display:inline-flex; align-items:center; gap:7px; }
+  .connection::before { content:""; background:#e5b771; width:8px; height:8px; border-radius:100%; }
+  .connection[data-online="true"]::before { background:var(--accent); }
+  button { color:var(--text); background:var(--panel); cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+  .grid { display:grid; grid-template-columns:minmax(0,2.15fr) minmax(240px,1fr); gap:clamp(14px,2vw,23px); align-items:start; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; overflow:hidden; min-width:0; }
+  .cameraHead { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:14px 18px; }
+  .frameState { font-size:13px; color:var(--muted); text-align:right; }
+  .cameraRates { display:flex; flex-wrap:wrap; gap:8px 14px; font-size:13px; color:var(--muted); }
+  .cameraRates strong { color:var(--text); font-variant-numeric:tabular-nums; }
+  .stage { position:relative; aspect-ratio:4/3; background:#0f191b; display:grid; place-items:center; overflow:hidden; }
+  .frame { position:relative; grid-area:1 / 1; width:100%; height:100%; }
+  .stage img,.boxes { position:absolute; inset:0; width:100%; height:100%; }
+  .stage img { object-fit:contain; }
+  .boxes { pointer-events:none; }
+  .face { position:absolute; border:2px solid #edf4efb0; border-radius:6px; box-shadow:0 0 0 1px #0c1215a0; }
+  .face[data-focus] { border:3px solid var(--accent); }
+  .face span { position:absolute; top:0; left:0; color:#14251b; background:var(--accent); padding:1px 5px; border-radius:2px; font-size:12px; font-weight:700; }
+  .empty { grid-area:1 / 1; text-align:center; color:var(--muted); margin:20px; max-width:34ch; }
+  .empty[hidden],img[hidden] { display:none; }
+  aside { display:grid; gap:15px; }
+  .readout { padding:18px; }
+  .readout + .readout { border-top:1px solid var(--line); }
+  .value { margin:4px 0 0; font-size:clamp(25px,3.3vw,37px); font-weight:660; letter-spacing:-.045em; overflow-wrap:anywhere; line-height:1.23; }
+  .hint { margin:5px 0 0; font-size:14px; color:var(--muted); }
+  .events { padding:0; list-style:none; margin:12px 0 0; display:grid; gap:10px; }
+  .events li { border-left:2px solid var(--accent); padding-left:10px; }
+  .events time { display:block; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  @media (max-width:750px) { .grid { grid-template-columns:1fr; } }
+.distribution{padding:1rem}
+.score-row{display:grid;grid-template-columns:6rem minmax(2rem,1fr) 4rem;gap:.6rem;align-items:center;margin:.56rem 0;font-size:.87rem}
+.score-row output{text-align:right;font-variant-numeric:tabular-nums}
+.score-row progress{width:100%;height:.6rem;accent-color:#078b70}
+.score-row[data-top="true"]{font-weight:700}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Góc nhìn của Moon</h1>
+    <div class="bar">
+      <span class="connection" id="connection" role="status">Đang kết nối</span>
+      <button id="fullscreen" type="button">Toàn màn hình</button>
+    </div>
+  </header>
+  <div class="grid">
+    <section class="card" aria-labelledby="cameraTitle">
+      <div class="cameraHead">
+        <h2 id="cameraTitle">Camera bo đầu</h2>
+        <div class="cameraRates"><span>FPS ảnh <strong id="previewFps">—</strong></span><span>FPS dò mặt <strong id="detectorFps">—</strong></span></div>
+        <span class="frameState" id="frameState">Đang chờ ảnh</span>
+      </div>
+      <div class="stage" id="stage">
+        <div class="frame" id="frame">
+          <img id="image" alt="Hình từ camera của Moon" hidden>
+          <div class="boxes" id="boxes" aria-hidden="true"></div>
+        </div>
+        <p class="empty" id="empty">Đang chờ khung hình từ Moon.</p>
+      </div>
+    </section>
+    <aside aria-label="Kết quả nhận diện">
+      <section class="card">
+        <div class="readout"><h2>Số người trong khung</h2><p class="value" id="people">—</p></div>
+        <div class="readout"><h2>Biểu cảm</h2><p class="value" id="emotion">—</p><p class="hint" id="confidence"></p></div>
+      </section>
+      <section class="card readout distribution">
+        <h2>Phân bố tám biểu cảm</h2>
+        <p class="hint" id="scoreState">Đang chờ kết quả từ ESP32-S3.</p>
+        <div id="scoreRows"></div>
+      </section>
+      <section class="card readout"><h2>Moon chủ động nói</h2><p class="hint" id="noEvents">Đang chờ câu bắt chuyện.</p><ul class="events" id="events" aria-live="polite"></ul></section>
+    </aside>
+  </div>
+</main>
+<script>
+const byId = (id) => document.getElementById(id);
+const image = byId('image'), boxes = byId('boxes'), surface = byId('frame');
+const frameState = byId('frameState'), empty = byId('empty');
+const previewFps = byId('previewFps'), detectorFps = byId('detectorFps');
+const connection = byId('connection'), people = byId('people'), emotion = byId('emotion'), confidence = byId('confidence');
+const events = byId('events'), noEvents = byId('noEvents'), fullscreen = byId('fullscreen');
+const voiceNames = {hearing:'Moon đang nghe bạn', speaking:'Moon đang nói', preparing:'Moon đang chuẩn bị trả lời', listening:'Gemini Live đang nghe', connecting:'Moon đang kết nối Gemini', camera:'Hội thoại đang tạm dừng'};
+const scoreLabels = ['Trung tính','Vui','Ngạc nhiên','Buồn','Tức giận','Ghê tởm','Sợ hãi','Khinh thường'];
+const scoreRows = scoreLabels.map(label => {
+  const row = document.createElement('div');
+  row.className = 'score-row';
+  const name = document.createElement('span');
+  name.textContent = label;
+  const bar = document.createElement('progress');
+  bar.max = 10000;
+  bar.setAttribute('aria-label', label);
+  const value = document.createElement('output');
+  row.append(name, bar, value);
+  byId('scoreRows').append(row);
+  return {row, bar, value};
+});
+function updateScores(data) {
+  const values = data?.probabilities;
+  const valid = data?.camera && data.detecting && data.faces > 0 && !data.remoteEmotion &&
+    Array.isArray(values) && values.length === 8 &&
+    values.every(v => Number.isInteger(v) && v >= 0 && v <= 10000) &&
+    Math.abs(values.reduce((a,b) => a+b, 0) - 10000) <= 8;
+  const top = valid ? values.indexOf(Math.max(...values)) : -1;
+  for (const [i, {row, bar, value}] of scoreRows.entries()) {
+    row.dataset.top = String(i === top);
+    bar.value = valid ? values[i] : 0;
+    value.textContent = valid ? (values[i]/100).toLocaleString('vi-VN',{minimumFractionDigits:2,maximumFractionDigits:2})+'%' : '—';
+  }
+  byId('scoreState').textContent = valid ? `Model C INT8 · ESP32-S3 · ${data.ferMs} ms suy luận` :
+    data?.remoteEmotion ? 'Đang dùng bộ phân loại từ xa.' :
+    'Đang chờ suy luận trên ESP32-S3.';
+}
+updateScores(null);
+let frame = 0, lastEvent = 0, imageUrl = '';
+let cameraOnline = false, sampleStarted = 0;
+const imagesShown = [], detectorSamples = [];
+const fpsFormat = new Intl.NumberFormat('vi-VN', {minimumFractionDigits:1,maximumFractionDigits:1});
+const fpsWindow = 4000;
+
+function updateFps() {
+  const now = performance.now();
+  while (imagesShown.length && now - imagesShown[0] > fpsWindow) imagesShown.shift();
+  const elapsed = Math.min(now - sampleStarted, fpsWindow);
+  previewFps.textContent = cameraOnline && elapsed >= 1000 ? fpsFormat.format(imagesShown.length * 1000 / elapsed) : '—';
+  const first = detectorSamples[0], last = detectorSamples.at(-1);
+  detectorFps.textContent = cameraOnline && last && now - last.arrived < fpsWindow && last.at - first.at >= 1000 ?
+    fpsFormat.format((last.frames - first.frames) * 1000 / (last.at - first.at)) : '—';
+}
+
+function recordCamera(data) {
+  const current = detectorSamples.at(-1);
+  if (!cameraOnline || !data.camera || (current && (data.uptimeMs < current.at || data.detections < current.frames))) {
+    imagesShown.length = detectorSamples.length = 0;
+    sampleStarted = performance.now();
+  }
+  cameraOnline = data.camera;
+  if (cameraOnline && Number.isFinite(data.detections) && Number.isFinite(data.uptimeMs)) {
+    detectorSamples.push({at:data.uptimeMs,frames:data.detections,arrived:performance.now()});
+    while (detectorSamples.length > 1 && data.uptimeMs - detectorSamples[1].at >= fpsWindow) detectorSamples.shift();
+  }
+}
+
+function renderEvent(event) {
+  if (!event || event.id === lastEvent) return;
+  lastEvent = event.id;
+  const item = document.createElement('li');
+  const time = document.createElement('time');
+  const timestamp = new Date(Date.now() - (event.ageMs || 0));
+  time.dateTime = timestamp.toISOString();
+  time.textContent = timestamp.toLocaleTimeString('vi-VN');
+  const label = ['','Moon bắt chuyện khi thấy nụ cười','Moon hỏi về điều bất ngờ',
+    'Moon hỏi thăm','Moon ngỏ lời giúp đỡ','Moon hỏi bạn có ổn không','Moon chào người trước camera'][event.kind];
+  if (!label) return;
+  item.append(time, document.createTextNode(label));
+  events.prepend(item);
+  if (events.children.length > 6) events.lastElementChild.remove();
+  noEvents.hidden = true;
+}
+
+async function renderFrame(data, jpeg) {
+  if (!jpeg.byteLength || !data.width || !data.height) return;
+  const url = URL.createObjectURL(new Blob([jpeg], {type:'image/jpeg'}));
+  const incoming = new Image();
+  incoming.src = url;
+  try { await incoming.decode(); } catch { URL.revokeObjectURL(url); return; }
+  const ratio = data.width / data.height;
+  surface.style.width = `${100 * Math.min(1, ratio / (4 / 3))}%`;
+  surface.style.height = `${100 * Math.min(1, (4 / 3) / ratio)}%`;
+  image.src = url;
+  image.hidden = false;
+  empty.hidden = true;
+  if (imageUrl) URL.revokeObjectURL(imageUrl);
+  imageUrl = url;
+  frame = data.frame;
+  imagesShown.push(performance.now());
+  const percent = (value, size) => Math.max(0, Math.min(100, value * 100 / size));
+  const overlays = (data.boxes || []).map(([left, top, right, bottom], i) => {
+    const x = percent(left, data.width), y = percent(top, data.height);
+    const box = document.createElement('div');
+    box.className = 'face';
+    if (i === data.focus) box.dataset.focus = '';
+    Object.assign(box.style, {left:`${x}%`,top:`${y}%`,width:`${percent(right, data.width)-x}%`,height:`${percent(bottom, data.height)-y}%`});
+    const tag = document.createElement('span');
+    tag.textContent = i === data.focus ? 'Moon đang nhìn' : `${i + 1}`;
+    box.append(tag);
+    return box;
+  });
+  boxes.replaceChildren(...overlays);
+}
+
+async function poll() {
+  let delay = 850;
+  if (!document.hidden) {
+    try {
+      const response = await fetch(`/api/view?after=${frame}`, {cache:'no-store',signal:AbortSignal.timeout(4200)});
+      if (!response.ok) throw new Error('HTTP');
+      const payload = await response.arrayBuffer();
+      if (payload.byteLength < 3) throw new Error('Payload');
+      const length = new DataView(payload).getUint16(0, true);
+      if (length + 2 > payload.byteLength) throw new Error('Length');
+      const data = JSON.parse(new TextDecoder().decode(new Uint8Array(payload, 2, length)));
+      if (data.camera && ['listening','connecting','camera'].includes(data.voice)) delay = data.detecting ? 160 : 60;
+      recordCamera(data);
+      if (data.frame < frame) lastEvent = 0;
+      connection.dataset.online = 'true';
+      connection.textContent = voiceNames[data.voice] || 'Đã kết nối Moon';
+      people.textContent = data.detecting ? `${data.faces} người` : '—';
+      emotion.textContent = data.emotion && data.confidence >= 55 ? data.emotion : '—';
+      confidence.textContent = data.camera && !data.detecting ? 'Đang thử camera' :
+        data.emotion ? (data.confidence >= 55 ? `Điểm model ${data.confidence}%` : `Biểu cảm chưa rõ · ${data.confidence}%`) :
+        (data.faces > 1 ? 'Moon ưu tiên người gần tâm ảnh.' : '');
+      updateScores(data);
+      await renderFrame(data, new Uint8Array(payload, length + 2));
+      if (!data.detecting) boxes.replaceChildren();
+      frameState.textContent = !data.camera ? 'Camera đang tắt' : !data.frame ? 'Đang chờ ảnh' :
+        ['hearing','preparing','speaking'].includes(data.voice) ? 'Đang giữ ảnh để ưu tiên thoại' :
+        data.frameAgeMs > 2800 ? 'Khung gần nhất · đang chờ cập nhật' : data.detecting ? 'Đang cập nhật' : 'Chỉ xem camera';
+      empty.textContent = data.camera ? 'Đang chờ khung hình từ Moon.' : 'Camera đang tắt.';
+      renderEvent(data.event);
+    } catch {
+      cameraOnline = false;
+      connection.dataset.online = 'false';
+      connection.textContent = 'Đang nối lại với Moon';
+      frameState.textContent = imageUrl ? 'Khung gần nhất' : 'Đang chờ kết nối';
+      people.textContent = emotion.textContent = '—';
+      confidence.textContent = '';
+      updateScores(null);
+    }
+  }
+  setTimeout(poll, delay);
+}
+
+fullscreen.hidden = !document.fullscreenEnabled;
+fullscreen.addEventListener('click', () => {
+  const pending = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  pending.catch(() => {});
+});
+document.addEventListener('fullscreenchange', () => { fullscreen.textContent = document.fullscreenElement ? 'Thoát toàn màn hình' : 'Toàn màn hình'; });
+setInterval(updateFps, 400);
+poll();
+</script>
+</body>
+</html>
