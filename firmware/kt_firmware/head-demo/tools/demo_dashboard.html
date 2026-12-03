@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moon Robotics · PBL4</title>
+<style>
+:root { color-scheme:dark; font-family:"Segoe UI",system-ui,sans-serif; background:#0c1118; color:#ebf2f9;
+  --panel:#141d28; --line:#29394b; --muted:#afbed0; --mint:#77ebc8; --amber:#ffc886; }
+* { box-sizing:border-box; }
+body { margin:0; background:radial-gradient(ellipse at 12% 0%,#17302f 0,transparent 44rem),#0c1118; }
+main { max-width:1480px; margin:auto; padding:clamp(16px,3vw,42px); }
+header,.spread,.status,.controls { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+header { margin-bottom:24px; }
+h1,h2,p { margin:0; }
+h1 { font-size:clamp(30px,4vw,46px); letter-spacing:-.045em; line-height:1.06; }
+h2 { font-size:17px; font-weight:650; }
+small,.muted { color:var(--muted); }
+header small { display:block; margin-top:7px; font-size:14px; }
+.status { justify-content:flex-start; }
+.chip { padding:7px 11px; border:1px solid var(--line); border-radius:25px; font-size:13px; background:#111b25; }
+.chip::before { content:""; display:inline-block; margin-right:8px; vertical-align:1px; width:7px; height:7px; border-radius:50%; background:var(--amber); }
+.chip[data-online="true"]::before { background:var(--mint); }
+.grid { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(0,1fr); gap:16px; align-items:start; }
+.stack { display:grid; gap:16px; min-width:0; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:17px; padding:17px; min-width:0; }
+.camera { padding:0; overflow:hidden; }
+.camera .spread { padding:15px 17px; }
+.feed { position:relative; display:grid; place-items:center; background:#080e14; min-height: clamp(240px,41vh,500px); overflow:hidden; }
+.picture { position:relative; max-width:100%; max-height:48vh; line-height:0; }
+.picture img { display:block; width:auto; height:auto; max-width:100%; max-height:48vh; }
+.box { position:absolute; border:2px solid var(--mint); border-radius:7px; pointer-events:none; }
+[hidden] { display:none!important; }
+.camera-message { position:absolute; inset:auto 12px 12px; padding:10px 12px; text-align:center; background:#101a25ec; border-radius:8px; color:var(--muted); }
+.metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-top:14px; }
+.metric { background:#101923; border:1px solid #243447; border-radius:11px; padding:10px; min-width:0; }
+.metric strong { display:block; margin-top:5px; font-size:17px; overflow-wrap:anywhere; }
+.transcript { min-height:3.4rem; margin-top:10px; padding:10px 12px; border-radius:10px; background:#0e1721; }
+.transcript p { margin-top:3px; line-height:1.42; max-height:5.7em; overflow:auto; overflow-wrap:anywhere; }
+.row { display:grid; grid-template-columns:100px 1fr 38px; align-items:center; gap:8px; margin-top:7px; font-size:13px; }
+.track { height:7px; background:#253346; border-radius:8px; overflow:hidden; }
+.bar { display:block; height:100%; background:var(--mint); transition:width .2s; }
+.value { text-align:right; font-variant-numeric:tabular-nums; color:var(--muted); }
+.controls { justify-content:flex-start; margin-top:13px; }
+button { font:inherit; font-weight:650; color:#09241e; background:var(--mint); padding:8px 13px; border:0; border-radius:9px; cursor:pointer; }
+button.secondary { color:#ffd5c8; background:#47302f; }
+button:disabled { opacity:.48; cursor:default; }
+button:focus-visible { outline:2px solid white; outline-offset:3px; }
+.note { display:block; margin-top:10px; line-height:1.4; overflow-wrap:anywhere; }
+.accent { color:var(--mint); }
+@media(max-width:780px) { .grid { grid-template-columns:1fr; } }
+</style>
+<main>
+  <header>
+    <div><h1>Moon Robotics</h1><small id="demoSummary">PBL4 · Hội thoại và điều khiển bằng giọng nói</small></div>
+    <div class="status" aria-label="Kết nối robot">
+      <span class="chip" id="head">Bo đầu · Đang tìm</span>
+      <span class="chip" id="body">Bo thân · Đang tìm</span>
+      <span class="chip" id="server" data-online="true">Máy chủ · Laptop</span>
+    </div>
+  </header>
+  <div class="grid">
+    <div class="stack">
+      <section class="panel camera" id="cameraPanel" hidden>
+        <div class="spread"><h2>Camera của Moon</h2><small id="fps">Đang chờ hình ảnh</small></div>
+        <div class="feed">
+          <div class="picture" id="picture" hidden><img id="image" alt="Hình trực tiếp từ camera robot"><span class="box" id="box" hidden></span></div>
+          <p class="camera-message" id="cameraMessage">Đang kết nối camera…</p>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="spread"><h2>Hội thoại Gemini Live</h2><small class="accent" id="voice">Đang khởi động</small></div>
+        <div class="transcript"><small>Bạn</small><p id="question">—</p></div>
+        <div class="transcript"><small>Moon</small><p id="answer">—</p></div>
+        <button id="voiceToggle" disabled>Bật hội thoại trực tiếp</button>
+        <small class="note" id="voiceHint">Bật hội thoại để nói trực tiếp với Moon.</small>
+        <small class="note" id="screen"></small>
+      </section>
+    </div>
+    <div class="stack">
+      <section class="panel" id="visionPanel" hidden>
+        <div class="spread"><h2>Nhận diện biểu cảm</h2><strong class="accent" id="emotion">Đang chờ</strong></div>
+        <div id="probabilities"></div>
+        <small class="note" id="model"></small>
+      </section>
+      <section class="panel">
+        <div class="spread"><h2>Di chuyển</h2><strong class="accent" id="drive">Đang chờ</strong></div>
+        <div class="metrics">
+          <div class="metric"><small>Siêu âm trước</small><strong id="distance">—</strong></div>
+          <div class="metric"><small>Bánh trái</small><strong id="left">—</strong></div>
+          <div class="metric"><small>Bánh phải</small><strong id="right">—</strong></div>
+        </div>
+        <div class="controls">
+          <button id="arm" disabled>Cho phép di chuyển</button>
+          <button id="stop" class="secondary" disabled>Dừng và khóa</button>
+        </div>
+        <small class="note" id="motion" role="status">Đặt Moon xuống sàn trước khi cho phép di chuyển.</small>
+        <small class="note">Lệnh mẫu · “Đi dạo một chút” · “Rẽ phải giúp mình” · “Tiến lên” · “Lùi lại” · “Đứng yên”</small>
+      </section>
+    </div>
+  </div>
+</main>
+<script>
+const controlToken = "__CONTROL_TOKEN__";
+const byId = id => document.getElementById(id);
+const text = (id, value) => { byId(id).textContent = value; };
+const cameraEnabled = __CAMERA_ENABLED__;
+let continuousLive = false;
+byId("cameraPanel").hidden = byId("visionPanel").hidden = !cameraEnabled;
+if (cameraEnabled) text("demoSummary", "PBL4 · Camera, hội thoại và điều khiển bằng giọng nói");
+const emotions = {
+  neutral:"Bình thường", happy:"Vui", surprised:"Ngạc nhiên", sad:"Buồn",
+  angry:"Giận", disgust:"Ghê tởm", fear:"Sợ hãi", contempt:"Khinh",
+  wake_cue:"Đã nghe gọi Moon", wake_listening:"Đang lắng nghe",
+  dizzy:"Choáng", questioning:"Thắc mắc", thinking:"Đang suy nghĩ", idle:"Chờ · Biểu cảm ngẫu nhiên"
+};
+const drives = {stop:"Đứng yên", run:"Tiến", back:"Lùi", left:"Rẽ trái", right:"Rẽ phải", roam:"Tự di chuyển"};
+const replyIcons = {reply_clock:"Đồng hồ", reply_weather:"Thời tiết", reply_calendar:"Lịch",
+  reply_story:"Kể chuyện", reply_music:"Âm nhạc", reply_sport:"Thể thao",
+  reply_idea:"Giải đáp", reply_chat:"Hội thoại"};
+const rows = new Map();
+for (const key of ["neutral","happy","surprised","sad","angry","disgust","fear","contempt"]) {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.innerHTML = '<span></span><span class="track"><span class="bar"></span></span><span class="value"></span>';
+  byId("probabilities").append(row);
+  rows.set(key, row);
+}
+let snapshot, imageUrl, controlError = "";
+function render(data) {
+  snapshot = data;
+  for (const [id, name, online] of [["head","Bo đầu",data.head],["body","Bo thân",data.body]]) {
+    byId(id).dataset.online = online;
+    text(id, name + (online ? id === "head" ? " · " + data.transport : " · Đã kết nối" : " · Mất kết nối"));
+  }
+  byId("server").dataset.online = true;
+  text("server", "Máy chủ · Laptop");
+  text("fps", data.cameraPaused ? "Đang tạm dừng" : data.camera ? `${data.fps} khung/s` : "Đang chờ hình ảnh");
+  byId("cameraMessage").hidden = data.camera && !data.cameraPaused;
+  text("cameraMessage", data.cameraPaused ? "Camera tạm dừng để ưu tiên âm thanh" : "Đang chờ hình từ bo đầu");
+  if (!data.camera && !data.cameraPaused) byId("picture").hidden = true;
+  const box = byId("box");
+  box.hidden = !data.box || data.cameraPaused;
+  if (!box.hidden) {
+    ["left","top","width","height"].forEach((key, i) => {
+      box.style[key] = `${Math.max(0, Math.min(1, data.box[i])) * 100}%`;
+    });
+  }
+  const custom = data.model === "CoordConvNeXt_seed2026_best.onnx";
+  text("model", data.model + " · xử lý trên laptop");
+  text("emotion", emotions[data.emotion] || (data.face ? "Chưa rõ" : "Chưa thấy mặt"));
+  for (const [key, row] of rows) {
+    row.hidden = custom && key === "contempt";
+    row.firstElementChild.textContent = custom && key === "disgust" ? "Ghê tởm / Khinh" : emotions[key];
+    const probability = data.probabilities[key];
+    row.querySelector(".bar").style.width = `${(probability || 0) * 100}%`;
+    row.lastElementChild.textContent = probability == null ? "—" : `${Math.round(probability * 100)}%`;
+  }
+  const replyIcon = replyIcons[data.screen];
+  text("screen", replyIcon && data.head ? "Màn hình Moon · " + replyIcon + " · " + data.screenCaption
+    : "Mặt Moon · " + (data.head ? emotions[data.screen] || data.screen : "—"));
+  continuousLive = data.continuousLive;
+  const voice = {loading:"Đang khởi động", thinking:"Đang xử lý", speaking:"Đang nói", error:"Có lỗi"};
+  const toggle = byId("voiceToggle");
+  toggle.textContent = data.directVoice ? "Tắt mic" : "Bật hội thoại trực tiếp";
+  toggle.disabled = !data.directVoice && (!data.head || !data.liveAvailable || data.voice !== "ready" || !!data.motionTest);
+  toggle.onclick = () => control(data.directVoice ? "/voice/off" : "/voice/on");
+  text("voice", data.directVoice ? continuousLive && (!data.liveConnected || !data.micReady) ? "Đang kết nối"
+    : voice[data.voice] || "Sẵn sàng hội thoại" : voice[data.voice] === "Có lỗi" ? "Có lỗi" : "Mic hội thoại tắt");
+  text("voiceHint", voiceControlError || (data.voice === "error" ? data.info : data.directVoice
+    ? continuousLive
+      ? data.liveConnected && data.micReady
+        ? data.voice === "speaking" ? "Mic sẽ tự nghe lại sau khi Moon nói xong."
+          : "Nói trực tiếp với Moon." + (data.latencyMs == null ? "" : ` Phản hồi vừa rồi khoảng ${data.latencyMs} ms.`)
+        : data.info
+      : "Hỏi hoặc ra lệnh trực tiếp. Sau 15 giây im lặng, Moon vẫn sẵn sàng nghe câu mới."
+    : "Bật hội thoại để nói trực tiếp với Moon."));
+  text("question", data.question || "—");
+  text("answer", data.answer || "—");
+  text("drive", data.body ? drives[data.drive] || data.drive : "Chưa có bo thân");
+  text("distance", data.distance == null ? "—" : data.blocked ? "Vật cản" : data.distance < 0 ? "Ngoài tầm" : `${Math.round(data.distance)} cm`);
+  text("left", data.wheels?.[0] ?? "—");
+  text("right", data.wheels?.[1] ?? "—");
+  byId("arm").hidden = !!data.motionTest;
+  byId("arm").disabled = !data.head || !data.body || data.roam !== "off" || data.drive !== "stop"
+    || (continuousLive ? !data.liveConnected || !data.micReady || data.motionArmed : data.voice !== "ready");
+  byId("stop").disabled = !data.body && data.roam === "off" && !data.motionTest;
+  text("motion", controlError || (continuousLive
+    ? data.motionArmed ? "Đã mở khóa. Moon chờ lệnh di chuyển." : "Đang khóa. Đặt Moon xuống sàn trước khi mở khóa."
+    : data.motionTest ? data.motionTestUsed ? "Lượt thử đã khóa."
+    : "Thử trực tiếp một lần. Nói “Tiến tới” khi Moon đã ở trên sàn."
+    : data.roam === "paused" ? "Moon đang thực hiện lệnh di chuyển."
+    : data.roam === "walking" ? data.directVoice && data.roamListening
+      ? "Moon đang nghỉ động cơ. Đây là lúc mic dễ bắt giọng nhất."
+      : "Moon đang tự đi dạo." + (data.directVoice ? " Bạn có thể ra lệnh trực tiếp." : "")
+    : "Đặt Moon xuống sàn trước khi cho phép di chuyển."));
+}
+async function refreshStatus() {
+  try {
+    const response = await fetch("/status", {signal:AbortSignal.timeout(2000)});
+    if (!response.ok) throw Error();
+    render(await response.json());
+  } catch {
+    snapshot = null;
+    byId("arm").disabled = byId("stop").disabled = byId("voiceToggle").disabled = true;
+    byId("server").dataset.online = byId("head").dataset.online = byId("body").dataset.online = false;
+    text("head", "Bo đầu · Chưa rõ");
+    text("body", "Bo thân · Chưa rõ");
+    text("server", "Máy chủ · Mất kết nối");
+    byId("picture").hidden = true;
+    byId("cameraMessage").hidden = false;
+    text("cameraMessage", "Đang chờ kết nối lại với laptop");
+  }
+  setTimeout(refreshStatus, 300);
+}
+async function refreshImage() {
+  try {
+    if (snapshot?.camera && !snapshot.cameraPaused) {
+      const response = await fetch("/camera", {signal:AbortSignal.timeout(1500)});
+      if (response.ok) {
+        const url = URL.createObjectURL(await response.blob());
+        byId("image").src = url;
+        byId("picture").hidden = false;
+        if (imageUrl) URL.revokeObjectURL(imageUrl);
+        imageUrl = url;
+      }
+    }
+  } catch {}
+  setTimeout(refreshImage, 125);
+}
+let voiceControlError = "";
+async function control(path) {
+  const voiceRequest = path.startsWith("/voice/");
+  let error = "";
+  try {
+    const response = await fetch(path, {method:"POST", headers:{"X-Moon-Control":controlToken}, signal:AbortSignal.timeout(2000)});
+    if (!response.ok) error = (await response.json()).error;
+  } catch { error = "Không gửi được lệnh tới laptop."; }
+  if (voiceRequest) voiceControlError = error;
+  else controlError = error;
+}
+byId("arm").onclick = () => {
+  if (continuousLive) control("/motion/arm");
+  else if (confirm("Moon sẽ tự di chuyển ngay. Bạn đã đặt robot xuống sàn và chừa khoảng trống chưa?")) control("/roam");
+};
+byId("stop").onclick = () => control("/stop");
+refreshStatus();
+if (cameraEnabled) refreshImage();
+</script>
+</html>

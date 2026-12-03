@@ -48,7 +48,8 @@ UNKNOWN = -1.0        # _measure: khong nhan duoc so do nao (mat goi tin)
 
 
 class AutoDrive:
-    def __init__(self, body, minutes=AUTO_MINUTES, turn_sec=SCAN_TURN_SEC, speed=AUTO_SPEED, on_event=None):
+    def __init__(self, body, minutes=AUTO_MINUTES, turn_sec=SCAN_TURN_SEC, speed=AUTO_SPEED,
+                 on_event=None, listen_windows=False, bounded_roam=False):
         """on_event(kind, info): bao ra ngoai de doi mat / noi. kind: start, scan, go, back,
         stuck, trapped, lost, end, stop."""
         self.body = body
@@ -56,6 +57,10 @@ class AutoDrive:
         self.turn_sec = turn_sec
         self.speed = speed
         self.on_event = on_event or (lambda kind, info: None)
+        self.bounded_roam = bounded_roam
+        self.listen_windows = listen_windows
+        self.listening_window = False
+        self._worker = None
         self.running = False
         self.state = ""
         self.started_at = 0.0
@@ -66,20 +71,21 @@ class AutoDrive:
     # ---------- dieu khien tu ngoai ----------
     def start(self):
         """Tra ve "" neu bat duoc, hoac ly do khong bat duoc."""
-        if self.running:
-            return "dang tu di roi"
         if not (self.body and self.body.online):
             return "chua noi duoc phan than"
         with self._lock:
+            if self._worker and self._worker.is_alive():
+                return "che do tu di dang chay hoac dang dung"
             self._token += 1
             token = self._token
             self.running = True
-        self.started_at = time.time()
-        self.avoid_count = 0
-        self.state = "bat dau"
+            self.started_at = time.time()
+            self.avoid_count = 0
+            self.state = "bat dau"
+            self._worker = threading.Thread(target=self._run, args=(token,), daemon=True)
+            self._worker.start()
         print(f"[TU DI] BAT {self.duration / 60:.0f} phut, toc do {self.speed}, ne vat < {AVOID_CM}cm"
               f" (xoay {self.turn_sec}s ~ 60 do)")
-        threading.Thread(target=self._run, args=(token,), daemon=True).start()
         self.on_event("start", "")
         return ""
 
@@ -90,6 +96,7 @@ class AutoDrive:
                 return False
             self._token += 1  # moi buoc dang chay cua luong cu deu thay token doi -> thoat
             self.running = False
+            self.listening_window = False
             self.body.stop()
         self.state = ""
         print(f"[TU DI] TAT ({reason})")
@@ -115,6 +122,10 @@ class AutoDrive:
             if mode == "stop":
                 self.body.stop()
                 return True
+            if self.bounded_roam and (not self.body.fresh or
+                                      time.time() - self.started_at >= self.duration):
+                self.body.stop()
+                return False
             return self.body.drive(mode, hold=True)
 
     def _hold(self, mode, sec, token):
@@ -124,9 +135,28 @@ class AutoDrive:
             if not self._alive(token):
                 return False
             if mode != "stop":
-                self._cmd(mode, token)
+                moving = self._cmd(mode, token)
+                if self.bounded_roam and not moving:
+                    return False
             time.sleep(TICK)
         return self._alive(token)
+
+    def _listen_rest(self, token):
+        if not self._cmd("stop", token) or not self._hold("stop", SETTLE_SEC, token):
+            return
+        with self._lock:
+            if not self._alive(token):
+                return
+            self.state = "nhip nghi mic"
+            self.listening_window = True
+        try:
+            if self._hold("stop", 3.5, token):
+                deadline = time.monotonic() + 2.5
+                while (self._alive(token) and time.monotonic() < deadline
+                       and self.body.activity and self.body.activity() == "listening"):
+                    time.sleep(TICK)
+        finally:
+            self.listening_window = False
 
     def _measure(self, token):
         """Dung han, cho on dinh, roi lay trung vi khoang cach phia truoc (cm).
@@ -168,11 +198,21 @@ class AutoDrive:
         trapped, near_since, offline_since, forward_since, last_seen = 0, None, None, None, 0.0
         track = []  # (thoi diem, khoang cach) luc dang di thang -> phat hien ket
         reason = "het gio"
+        next_turn = time.time() + random.uniform(1.0, 2.0) if self.bounded_roam else float("inf")
+        next_rest = time.monotonic() + random.uniform(1.8, 2.4)
         try:
             while self._alive(token):
                 now = time.time()
                 if now - self.started_at >= self.duration:
                     break
+                if self.bounded_roam and not b.fresh:
+                    reason = "mat lien lac than"
+                    break
+                if self.listen_windows and time.monotonic() >= next_rest:
+                    self._listen_rest(token)
+                    next_rest = time.monotonic() + random.uniform(1.8, 2.4)
+                    near_since, track, forward_since = None, [], None
+                    continue
                 if not b.online:
                     offline_since, forward_since, track = offline_since or now, None, []
                     self.state = "mat lien lac than, cho..."
@@ -212,6 +252,13 @@ class AutoDrive:
                         continue
                 else:
                     near_since = None
+                    if now >= next_turn and b.dist is not None and (b.dist < 0 or b.dist >= OPEN_CM):
+                        self._cmd("stop", token)
+                        if not self._turn(random.choice(("left", "right")), self.turn_sec, token):
+                            break
+                        next_turn = time.time() + random.uniform(1.0, 2.0)
+                        forward_since, track = None, []
+                        continue
 
                 if self._stuck(track, now):
                     print("[TU DI] khoang cach dung yen trong luc chay -> chac bi ket vat thap, lui + quay")
