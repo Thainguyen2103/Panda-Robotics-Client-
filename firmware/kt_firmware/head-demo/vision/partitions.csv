@@ -5,4 +5,4 @@ app0,     app,  ota_0,   0x10000,  3264K
 app1,     app,  ota_1,   0x340000, 3264K
 spiffs,   data, spiffs,  0x670000, 1536K
 coredump, data, coredump,0x7f0000, 64K
-vision,   app,  factory,0x800000, 4M
+vision,   app,  factory,0x800000, 5M

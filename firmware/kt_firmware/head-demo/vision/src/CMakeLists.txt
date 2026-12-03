@@ -3,7 +3,7 @@ set(head_src "${CMAKE_CURRENT_LIST_DIR}/../../src")
 set(fer_model "${CMAKE_CURRENT_LIST_DIR}/../models/moon_fer.espdl")
 
 idf_component_register(
-    SRCS "${head_src}/main.cpp" "${head_src}/face.cpp"
+    SRCS "${head_src}/main.cpp" "${head_src}/face.cpp" "${head_src}/light.cpp"
          "${head_src}/standalone_live.cpp" "${head_src}/standalone_motion.cpp"
          "scene_policy.cpp" "camera_vision.cpp" "vision_view.cpp" "emotion_link.cpp"
     INCLUDE_DIRS "." "${head_src}"

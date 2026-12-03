@@ -9,6 +9,7 @@
 #include <esp_system.h> // esp_reset_reason(): vì sao board vừa khởi động lại
 #include "esp_camera.h"
 #include "face.h"
+#include "light.h"
 #include "standalone_live.h"
 #ifdef MOON_VISION
 #include "camera_vision.h"
@@ -768,6 +769,9 @@ static void serviceWifi()
 
 void setup()
 {
+  // Bật đèn nền màn TRƯỚC mọi thứ khác: chân LED của màn nối GPIO 20, chưa bật thì màn tối đen
+  // suốt lúc board khởi động (WiFi, loa, mic mất vài giây).
+  lightBegin();
 #ifdef MOON_STANDALONE
   Serial.setRxBufferSize(512);
   Serial.begin(115200);
@@ -880,6 +884,18 @@ void loop()
   readCommands(Serial, usbParser);
   readWifi(); // (KHÔNG readCommands(client, ...) thẳng — xem readWifi())
 #endif
+  // Cảm biến ánh sáng: phòng tối thì đèn nền dịu xuống (xem light.cpp).
+  if (lightTick())
+  {
+    logLine(lightIsDark() ? "Phong toi: den nen diu xuong" : "Phong sang: den nen 100%");
+  }
+  // In số đo mỗi 5 giây để dò ngưỡng trong light.cpp lúc mới lắp / đổi chỗ đặt robot.
+  static uint32_t lastLightLog = 0;
+  if (millis() - lastLightLog >= 5000)
+  {
+    lastLightLog = millis();
+    logLine(String("anh sang raw=") + lightRaw() + " muc=" + lightLevel() + (lightIsDark() ? " (TOI)" : " (SANG)"));
+  }
   faceTick();
   delay(1);
 }

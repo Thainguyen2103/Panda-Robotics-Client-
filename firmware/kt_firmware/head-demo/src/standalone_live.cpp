@@ -8,6 +8,7 @@
 #include "vision_view.h"
 #endif
 #include "face.h"
+#include "light.h"
 #include "google_live_roots.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
@@ -1433,7 +1434,8 @@ void display()
     return;
   }
 #endif
-  const char *expression = playing ? "speaking" : "idle";
+  // Phòng tối (cảm biến ánh sáng, light.cpp) mà Moon đang rảnh: mắt lim dim buồn ngủ.
+  const char *expression = playing ? "speaking" : lightIsDark() ? "sleepy" : "idle";
 #ifdef MOON_VISION
   using Emotion = moonVision::Emotion;
   switch (moonVision::displayEmotion(now))
