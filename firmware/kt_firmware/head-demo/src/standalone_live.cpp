@@ -61,7 +61,7 @@ constexpr char PROMPT[] =
     "đi dạo to roam, tự khám phá xung quanh to explore, and dừng or đứng yên to stop. "
     "Questions, examples, quotes, and negated commands never move the robot. "
     "An accepted command is starting or scheduled. Do not claim completion, angles, or distance traveled. "
-    "Report locked as 'Bánh đang khóa, giữ nút BOOT để mở.' Report body_unavailable as "
+    "Report locked as 'Bánh đang khóa, giữ nút BOOT để mở khóa.' Report body_unavailable as "
     "'Moon chưa nhận được tín hiệu từ bo thân.' Keep movement confirmations very short."
 #ifdef MOON_VISION
     " A CAMERA_EVENT is a local camera observation, independent of user speech. Say one short, friendly "
@@ -125,6 +125,9 @@ std::atomic<bool> capturing{false}, outputComplete{false};
 std::atomic<bool> replyInProgress{false};
 std::atomic<bool> playbackRunning{false};
 std::atomic<bool> armRequested{false};
+// Bánh TỰ MỞ KHÓA khi Gemini sẵn sàng và đã thấy thân (Khoa yêu cầu 3/12, khỏi phải giữ BOOT
+// mỗi lần bật máy). Giữ BOOT (hoặc "live arm") giờ là KHÓA TAY: bánh khóa cho tới khi giữ BOOT lần nữa.
+std::atomic<bool> manualLock{false};
 std::atomic<bool> exploring{false};
 std::atomic<uint32_t> firstAudioAt{0}, replyBytes{0}, replyStarves{0};
 std::atomic<uint32_t> lastOutputPacketAt{0};
@@ -253,12 +256,16 @@ void motorPacket(int left, int right)
   }
 }
 
-void stopMotion(moonDrive::Result reason = moonDrive::Result::Stopped)
+// why = lý do dừng, in ra log để biết vì sao robot đang tự đi thì dừng.
+void stopMotion(moonDrive::Result reason = moonDrive::Result::Stopped, const char *why = "khac")
 {
   if (motion.active() || previousTarget.moving())
     motorPacket(0, 0);
   if (motion.active())
+  {
+    Serial.printf("[MOTOR] dung chuong trinh: %s\n", why);
     motion.stop(reason);
+  }
   exploring = false;
   previousTarget = {0, 0};
   ramp = 0;
@@ -270,8 +277,17 @@ void updateBody(uint32_t now)
   // UDP packets can make pre-outage telemetry appear current again.
   if (motion.active() && now - motionServiceAt > 500)
   {
-    Serial.println("[MOTOR] link_lost (service gap)");
-    stopMotion(moonDrive::Result::LinkLost);
+    if (motion.autonomous())
+    {
+      // Tự đi thì không bỏ cả chương trình: trong lúc loop() bị kẹt, thân đã tự dừng (quá 500ms
+      // không có lệnh). Chương trình tự đi chỉ chạy tiếp khi có số đo MỚI của thân, nên số cũ
+      // xếp hàng trong lúc kẹt không làm nó quyết định sai.
+      Serial.printf("[MOTOR] loop bi tre %lums, tu di van tiep tuc\n", (unsigned long)(now - motionServiceAt));
+      previousTarget = {0, 0};
+      ramp = 0;
+    }
+    else
+      stopMotion(moonDrive::Result::LinkLost, "loop bi tre > 0,5 giay");
   }
   motionServiceAt = now;
   for (int packet = 0; packet < 8 && body.parsePacket(); ++packet)
@@ -302,8 +318,13 @@ void updateBody(uint32_t now)
     }
     return;
   }
+  // roam/explore tự đứng chờ khi gói tin của thân trễ (sóng yếu), nên chỉ cần thân còn đó;
+  // các động tác ngắn khác thì dừng hẳn nếu số đo cũ hơn 0,65 giây.
   const auto target = motion.update(now, bodyReading,
-      ready && armed && WiFi.status() == WL_CONNECTED && bodyIP && now - bodyStatusAt <= 650);
+      ready && armed && WiFi.status() == WL_CONNECTED && bodyIP &&
+      (motion.autonomous() || now - bodyStatusAt <= 650));
+  if (const char *note = motion.takeNote())
+    Serial.printf("[TU DI] %s\n", note);
   if (!motion.active())
   {
     Serial.printf("[MOTOR] program %s\n", moonDrive::resultName(motion.result()));
@@ -319,7 +340,8 @@ void updateBody(uint32_t now)
   if (now - lastMotor < 40)
     return;
   lastMotor = now;
-  ramp = ramp ? min(140, ramp + 20) : 80;
+  // Tăng tốc dần (80 -> +20 mỗi 40ms) cho đỡ sụt áp lúc khởi động; trần là tốc độ của lệnh.
+  ramp = ramp ? min(255, ramp + 20) : 80;
   const int left = (target.left < 0 ? -1 : 1) * min(abs(target.left), ramp);
   const int right = (target.right < 0 ? -1 : 1) * min(abs(target.right), ramp);
   motorPacket(left, right);
@@ -331,7 +353,7 @@ const char *move(const char *action)
   const auto command = moonDrive::parseAction(action);
   if (command == moonDrive::Action::Stop)
   {
-    stopMotion();
+    stopMotion(moonDrive::Result::Stopped, "Gemini goi lenh stop");
     motorPacket(0, 0);
     return "stopped";
   }
@@ -345,16 +367,16 @@ const char *move(const char *action)
     return "unclear_command";
   if (!bodyIP || now - bodyStatusAt > 650)
     return "body_unavailable";
-  stopMotion();
+  stopMotion(moonDrive::Result::Stopped, "lenh di chuyen moi");
   if (!motion.start(command, bodyReading, now, esp_random() & 1))
     return "obstacle";
   motionServiceAt = now;
   exploring = motion.exploring();
   toolUsed = true;
   if (command == moonDrive::Action::Explore)
-    return "explore_started_up_to_20_seconds";
+    return "explore_started_up_to_5_minutes";
   if (command == moonDrive::Action::Roam)
-    return "roam_accepted_up_to_6_seconds";
+    return "roam_started_up_to_30_seconds";
   return "short_move_accepted";
 }
 
@@ -873,7 +895,7 @@ void socketEvent(WStype_t event, uint8_t *payload, size_t length)
     userAudioSentAt = 0;
     speechAt = 0;
     resampleCount = 0;
-    stopMotion();
+    stopMotion(moonDrive::Result::LinkLost, "mat ket noi Gemini Live");
     status = "DANG NOI LAI LIVE";
     if (payload && length)
       Serial.printf("[LIVE] WebSocket disconnected: %.*s\n", static_cast<int>(min(length, size_t(90))),
@@ -892,9 +914,10 @@ void socketEvent(WStype_t event, uint8_t *payload, size_t length)
 
 void toggleArm()
 {
-  armed = !armed && ready && bodyFresh(millis());
+  manualLock = armed.load(); // đang mở -> khóa tay; đang khóa -> bỏ khóa tay
+  armed = !manualLock && ready && bodyFresh(millis());
   if (!armed)
-    stopMotion();
+    stopMotion(moonDrive::Result::Stopped, "khoa banh (nut BOOT / live arm)");
   Serial.printf("[MOTOR] %s, body=%d\n", armed ? "armed" : "locked", bodyFresh(millis()));
 }
 
@@ -1129,8 +1152,30 @@ void checkSerial()
     }
     else if (!strcmp(serialLine, "live arm"))
       toggleArm();
+    else if (!strncmp(serialLine, "live move ", 10))
+    {
+      // Thử chuyển động qua dây USB, không cần nói với Gemini (vd "live move explore").
+      // Vẫn phải mở khóa bánh trước (BOOT hoặc "live arm") và thân phải đang kết nối.
+      const uint32_t now = millis();
+      const auto command = moonDrive::parseAction(serialLine + 10);
+      if (command == moonDrive::Action::Invalid)
+        Serial.println("[MOTOR] live move: khong biet lenh nay");
+      else if (command == moonDrive::Action::Stop)
+        stopMotion(moonDrive::Result::Stopped, "live move stop");
+      else if (!armed || !bodyFresh(now))
+        Serial.printf("[MOTOR] live move: armed=%d body=%d -> chua chay duoc\n", armed.load(), bodyFresh(now));
+      else
+      {
+        stopMotion(moonDrive::Result::Stopped, "lenh di chuyen moi");
+        const bool started = motion.start(command, bodyReading, now, esp_random() & 1);
+        motionServiceAt = now;
+        exploring = motion.exploring();
+        Serial.printf("[MOTOR] live move %s: %s\n", serialLine + 10, started ? "bat dau" : "vat can phia truoc");
+      }
+    }
     else if (!strcmp(serialLine, "live stop"))
     {
+      manualLock = true; // không thì vòng sau bánh lại tự mở khóa
       armed = false;
       stopMotion();
     }
@@ -1577,9 +1622,14 @@ void networkTick()
   checkSerial();
   if (armRequested.exchange(false))
     toggleArm();
+  if (!armed && !manualLock && ready && bodyFresh(now))
+  {
+    armed = true;
+    Serial.println("[MOTOR] tu mo khoa banh (Gemini san sang + da thay than)");
+  }
   if (WiFi.status() != WL_CONNECTED)
   {
-    stopMotion();
+    stopMotion(moonDrive::Result::LinkLost, "dau mat WiFi");
     armed = false;
     if (started)
     {
